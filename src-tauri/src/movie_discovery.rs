@@ -1,4 +1,12 @@
 //! Discover public film releases; saving a candidate is a separate user action.
+mod aliases;
+mod peertube;
+mod sources;
+pub(crate) mod torznab;
+
+pub(crate) use peertube::is_evidence_page;
+pub(crate) use sources::{search, SearchReport};
+
 use futures_util::{stream, StreamExt};
 use reqwest::{redirect::Policy, Client};
 use serde::{Deserialize, Serialize};
@@ -31,6 +39,12 @@ struct SearchPage {
 #[derive(Deserialize)]
 struct SearchDoc {
     identifier: String,
+    #[serde(default)]
+    title: Value,
+    #[serde(default)]
+    year: Value,
+    #[serde(default)]
+    date: Value,
 }
 #[derive(Deserialize)]
 struct Item {
@@ -187,12 +201,81 @@ fn flag(value: &Value) -> bool {
             .is_some_and(|s| s == "1" || s.eq_ignore_ascii_case("true"))
 }
 
+fn source_year(year: &Value, date: &Value) -> Option<i32> {
+    year.as_i64()
+        .and_then(|n| i32::try_from(n).ok())
+        .or_else(|| year.as_str().and_then(release_year))
+        .or_else(|| date.as_str().and_then(release_year))
+}
+
+fn quality_label(text: &str) -> bool {
+    matches!(
+        text.trim().to_ascii_lowercase().as_str(),
+        "hd" | "full hd"
+            | "uhd"
+            | "4k"
+            | "480p"
+            | "720p"
+            | "1080p"
+            | "2160p"
+            | "bluray"
+            | "blu-ray"
+    )
+}
+
 fn title_matches(title: &str, names: &[&str], year: i32) -> bool {
-    let bare = title.trim();
-    let qualifier = format!("({year})");
-    let bare = bare.strip_suffix(&qualifier).unwrap_or(bare);
-    let key = title_key(bare);
-    !key.is_empty() && names.iter().any(|name| title_key(name) == key)
+    let mut bare = title.trim();
+    let year = year.to_string();
+    loop {
+        let key = title_key(bare);
+        if !key.is_empty() && names.iter().any(|name| title_key(name) == key) {
+            return true;
+        }
+        // Only discard explicit release labels. Subtitles, sequels and trailers retain their identity.
+        let group = bare
+            .strip_suffix(')')
+            .and_then(|s| s.rsplit_once('('))
+            .or_else(|| bare.strip_suffix(']').and_then(|s| s.rsplit_once('[')));
+        let separator = |c: char| c.is_whitespace() || matches!(c, '-' | '–' | '—');
+        let prefix = match group {
+            Some((prefix, label)) if label.trim() == year || quality_label(label) => prefix,
+            _ => match bare
+                .rsplit_once(char::is_whitespace)
+                .filter(|(_, label)| quality_label(label))
+                .or_else(|| bare.rsplit_once(separator))
+            {
+                Some((prefix, label)) if quality_label(label) => prefix,
+                _ => return false,
+            },
+        };
+        bare = prefix.trim_end_matches(separator);
+    }
+}
+
+fn ranked_ids<'a>(docs: &'a [SearchDoc], names: &[&str], year: i32) -> Vec<&'a str> {
+    let mut ranked = Vec::new();
+    for doc in docs.iter().filter(|doc| valid_id(&doc.identifier)) {
+        let title = doc.title.as_str();
+        if title.is_some_and(|t| t.len() > 512 || !title_matches(t, names, year)) {
+            continue;
+        }
+        let indexed_year = source_year(&doc.year, &doc.date);
+        // Search metadata is only used to set priority. The item is authoritative.
+        let rank = (
+            title.is_none(),
+            indexed_year != Some(year),
+            indexed_year.is_some(),
+        );
+        ranked.push((rank, doc.identifier.as_str()));
+    }
+    ranked.sort_by_key(|(rank, _)| *rank);
+    let mut seen = HashSet::new();
+    ranked
+        .into_iter()
+        .map(|(_, id)| id)
+        .filter(|id| seen.insert(*id))
+        .take(12)
+        .collect()
 }
 
 struct Release<'a> {
@@ -211,11 +294,7 @@ fn inspect<'a>(item: &'a Item, names: &[&str], year: i32) -> Option<Release<'a>>
     if title.len() > 512 || !title_matches(title, names, year) {
         return None;
     }
-    let date_year = meta["year"]
-        .as_i64()
-        .and_then(|n| i32::try_from(n).ok())
-        .or_else(|| meta["year"].as_str().and_then(release_year))
-        .or_else(|| meta["date"].as_str().and_then(release_year));
+    let date_year = source_year(&meta["year"], &meta["date"]);
     let evidence = match date_year {
         Some(y) if y == year => format!("来源片名与年份 {year} 一致"),
         Some(_) => return None,
@@ -331,25 +410,14 @@ async fn candidate(
 }
 
 /// Dropping the future cancels pending HTTP operations. Work is bounded per source and per search.
-pub async fn search(title: &str, original: &str, year: i32) -> Result<Vec<Candidate>, String> {
-    let names = [original.trim(), title.trim()];
-    let mut phrases = Vec::new();
-    for name in names {
-        if name.is_empty() {
-            continue;
-        }
-        if name.len() > 512 || name.chars().any(char::is_control) {
-            return Err("片名无效。".into());
-        }
-        let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
-        let phrase = format!("title:\"{escaped}\"");
-        if !phrases.contains(&phrase) {
-            phrases.push(phrase);
-        }
-    }
-    if phrases.is_empty() {
-        return Err("请提供片名。".into());
-    }
+async fn search_archive(names: &[&str], year: i32) -> Result<Vec<Candidate>, String> {
+    let phrases: Vec<_> = names
+        .iter()
+        .map(|name| {
+            let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
+            format!("title:\"{escaped}\"")
+        })
+        .collect();
     let query = format!(
         "mediatype:movies AND licenseurl:* AND ({})",
         phrases.join(" OR ")
@@ -358,7 +426,10 @@ pub async fn search(title: &str, original: &str, year: i32) -> Result<Vec<Candid
     url.query_pairs_mut()
         .append_pair("q", &query)
         .append_pair("fl[]", "identifier")
-        .append_pair("rows", "12")
+        .append_pair("fl[]", "title")
+        .append_pair("fl[]", "year")
+        .append_pair("fl[]", "date")
+        .append_pair("rows", "60")
         .append_pair("output", "json");
     let client = Client::builder()
         .user_agent("SmartSoundDLNA movie catalog/0.1")
@@ -373,39 +444,47 @@ pub async fn search(title: &str, original: &str, year: i32) -> Result<Vec<Candid
         }))
         .build()
         .map_err(|_| "无法初始化资源检索。")?;
-    tokio::time::timeout(Duration::from_secs(45), async {
-        let raw = fetch(&client, url, 256 * 1024).await?;
-        let page: SearchResult =
-            serde_json::from_slice(&raw).map_err(|_| "Archive 搜索结果格式无效。")?;
-        let mut seen_ids = HashSet::new();
-        let mut requests = Vec::new();
-        for doc in page.response.docs.iter().take(12) {
-            if valid_id(&doc.identifier) && seen_ids.insert(doc.identifier.as_str()) {
-                requests.push(candidate(&client, &doc.identifier, &names, year));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    let raw = fetch(&client, url, 256 * 1024).await?;
+    let page: SearchResult =
+        serde_json::from_slice(&raw).map_err(|_| "Archive 搜索结果格式无效。")?;
+    let ids = ranked_ids(&page.response.docs, names, year);
+    let mut requests = Vec::new();
+    for (rank, id) in ids.into_iter().enumerate() {
+        let client = &client;
+        requests.push(async move { (rank, candidate(client, id, names, year).await) });
+    }
+    collect_archive(stream::iter(requests).buffer_unordered(2), deadline).await
+}
+
+async fn collect_archive(
+    mut work: impl futures_util::Stream<Item = (usize, Result<Option<Candidate>, String>)> + Unpin,
+    deadline: tokio::time::Instant,
+) -> Result<Vec<Candidate>, String> {
+    let mut found = Vec::new();
+    let mut error = None;
+    loop {
+        match tokio::time::timeout_at(deadline, work.next()).await {
+            Ok(Some((rank, Ok(Some(c))))) => found.push((rank, c)),
+            Ok(Some((_, Err(e)))) => error = Some(e),
+            Ok(Some((_, Ok(None)))) => (),
+            Ok(None) => break,
+            Err(_) => {
+                error = Some("Internet Archive 检索超时，请稍后重试。".into());
+                break;
             }
         }
-        let mut work = stream::iter(requests).buffered(2);
-        let mut found = Vec::new();
-        let mut error = None;
-        while let Some(result) = work.next().await {
-            match result {
-                Ok(Some(c)) => found.push(c),
-                Err(e) => error = Some(e),
-                Ok(None) => (),
-            }
+    }
+    if let Some(error) = error {
+        if found.is_empty() {
+            return Err(error);
         }
-        if let Some(error) = error {
-            if found.is_empty() {
-                return Err(error);
-            }
-            for c in &mut found {
-                c.reason.push_str("另有条目读取失败，可稍后重试。");
-            }
+        for (_, c) in &mut found {
+            c.reason.push_str("另有条目未能读取，可稍后重试。");
         }
-        Ok(found)
-    })
-    .await
-    .map_err(|_| "资源检索超时，请稍后重试。".to_string())?
+    }
+    found.sort_by_key(|(rank, _)| *rank);
+    Ok(found.into_iter().map(|(_, candidate)| candidate).collect())
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! On-demand catalog discovery. A lease spans the HTTP request, never a SQLite transaction.
 use crate::{
     magnet::parse_magnet,
-    movie_discovery::{self, Candidate},
+    movie_discovery::{self, torznab, Candidate},
     movie_library::{sqlite::Connection, Store},
 };
 use serde::Serialize;
@@ -9,6 +9,7 @@ use std::{path::PathBuf, time::Duration};
 use uuid::Uuid;
 
 const TABLES: &str = "
+CREATE TABLE IF NOT EXISTS discovery_profiles (version INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS discovery_jobs (
     movie_id TEXT PRIMARY KEY REFERENCES douban_snapshots(id),
     state TEXT NOT NULL DEFAULT 'pending',
@@ -66,8 +67,30 @@ impl Queue {
 
     fn open(&self) -> Result<Connection, String> {
         let db = Connection::open(&self.path)?;
-        db.batch(TABLES)?;
+        db.transaction(|| {
+            db.batch(TABLES)?;
+            if db.execute("INSERT OR IGNORE INTO discovery_profiles VALUES(1)", &[])? > 0 {
+                // Earlier passes only checked Internet Archive. Preserve all review decisions.
+                db.batch("DELETE FROM discovery_jobs; UPDATE discovery_pace SET next_at=0, notice='' WHERE id=1")?;
+            }
+            Ok(())
+        })?;
         Ok(db)
+    }
+
+    pub fn reset_searches(&self) -> Result<(), String> {
+        let db = self.open()?;
+        db.transaction(|| db.batch("DELETE FROM discovery_jobs; UPDATE discovery_pace SET next_at=0, notice='' WHERE id=1"))
+    }
+
+    pub fn knows_evidence_page(&self, url: &str) -> Result<bool, String> {
+        let db = self.open()?;
+        let mut query = db.query(
+            "SELECT 1 FROM discovery_candidates WHERE source=?1 UNION ALL
+             SELECT 1 FROM discovery_licenses WHERE license_url=?1 LIMIT 1",
+            &[url],
+        )?;
+        query.next()
     }
 
     pub fn status(&self) -> Result<BatchStatus, String> {
@@ -252,10 +275,14 @@ impl Queue {
                     Self::record_candidates(&db, id, &found)?;
                     db.execute("UPDATE discovery_jobs SET state='complete',token='',next_at=0 WHERE movie_id=?1",&[id])?;
                     if found.is_empty() { format!("《{title}》暂无匹配资源。") }
-                    else { format!("《{title}》检索到 {} 个候选版本。",found.len()) }
+                    else {
+                        let versions = found.iter().filter_map(|c| parse_magnet(&c.uri).ok().map(|p| p.0))
+                            .collect::<std::collections::HashSet<_>>().len();
+                        format!("《{title}》检索到 {versions} 个候选版本。")
+                    }
                 }
                 Err(error) => {
-                    let delay = movie_discovery::retry_after_seconds().max(if attempts == 1 { 30 } else { 120 });
+                    let delay = if attempts == 1 { 30 } else { 120 };
                     let state = if attempts < 3 { "retry" } else { "failed" };
                     db.execute("UPDATE discovery_jobs SET state=?2,token='',next_at=strftime('%s','now')+?3 WHERE movie_id=?1",
                                &[id,state,&delay.to_string()])?;
@@ -269,7 +296,11 @@ impl Queue {
         })
     }
 
-    pub async fn advance(&self, store: &Store) -> Result<BatchStatus, String> {
+    pub async fn advance(
+        &self,
+        store: &Store,
+        index: Result<Option<torznab::Index>, String>,
+    ) -> Result<BatchStatus, String> {
         let (id, token) = loop {
             match self.claim()? {
                 Slot::Movie { id, token } => break (id, token),
@@ -289,7 +320,9 @@ impl Queue {
             }
         };
         let movie = store.get(&id)?;
-        let result = movie_discovery::search(&movie.title, &movie.original, movie.year).await;
+        let result = movie_discovery::search(&movie, index)
+            .await
+            .and_then(|report| report.batch_result());
         self.finish(&id, &token, &movie.title, result)?;
         self.status()
     }
@@ -322,6 +355,41 @@ mod tests {
             reason: "原名匹配".into(),
             license_url: "https://creativecommons.org/licenses/by/4.0/".into(),
         }
+    }
+
+    #[test]
+    fn expanded_sources_reopen_previous_pass_without_reviving_dismissed_candidates() {
+        let (_dir, queue, _store) = setup();
+        let Slot::Movie { id, token } = queue.claim().unwrap() else {
+            panic!("expected a job")
+        };
+        let item = fixture('a');
+        queue
+            .finish(&id, &token, "旧片库", Ok(vec![item.clone()]))
+            .unwrap();
+        queue.dismiss(&id, &item.uri).unwrap();
+        assert!(queue.status().unwrap().done);
+        assert!(queue.knows_evidence_page(&item.source).unwrap());
+        assert!(queue.knows_evidence_page(&item.license_url).unwrap());
+        assert!(!queue
+            .knows_evidence_page("https://unrelated.invalid")
+            .unwrap());
+        queue
+            .open()
+            .unwrap()
+            .batch("DROP TABLE discovery_profiles")
+            .unwrap();
+        let reopened = Queue::new(queue.path.clone());
+        assert!(!reopened.status().unwrap().done);
+        assert!(reopened.candidates(&id).unwrap().is_empty());
+        let Slot::Movie { token, .. } = reopened.claim().unwrap() else {
+            panic!("expected a second pass")
+        };
+        reopened
+            .finish(&id, &token, "新版", Ok(vec![item]))
+            .unwrap();
+        assert!(reopened.status().unwrap().done);
+        assert!(reopened.candidates(&id).unwrap().is_empty());
     }
 
     #[test]

@@ -46,15 +46,19 @@ impl CredentialStore for NativeStore {
     }
 }
 
+pub(crate) fn credential_store(service: &str) -> Arc<dyn CredentialStore> {
+    Arc::new(NativeStore {
+        service: service.into(),
+    })
+}
+
 pub struct SessionCache {
     store: Arc<dyn CredentialStore>,
 }
 impl Default for SessionCache {
     fn default() -> Self {
         Self {
-            store: Arc::new(NativeStore {
-                service: SERVICE.into(),
-            }),
+            store: credential_store(SERVICE),
         }
     }
 }

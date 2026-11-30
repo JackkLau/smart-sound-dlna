@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Dialog } from '../components.jsx';
 import MovieBatch from './MovieBatch';
+import MovieSearchSources from './MovieSearchSources';
 import type { Invoke } from './types';
 import { videoMessage } from './useVideo';
 
@@ -212,6 +213,7 @@ export default function MovieLibrary({
             {actionError}
           </p>
         )}
+        <MovieSearchSources invoke={invoke} onSaved={() => setRevision((n) => n + 1)} />
         <MovieBatch
           invoke={invoke}
           revision={revision}
