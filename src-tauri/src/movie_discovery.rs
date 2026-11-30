@@ -18,6 +18,24 @@ use std::{
 };
 use url::Url;
 
+// The catalog accepts system-trusted HTTPS proxies. Loading the macOS keychain
+// once here keeps that work out of latency-sensitive DLNA playback requests.
+fn http_client_builder() -> reqwest::ClientBuilder {
+    static SYSTEM_ROOTS: std::sync::OnceLock<Vec<reqwest::Certificate>> =
+        std::sync::OnceLock::new();
+    let roots = SYSTEM_ROOTS.get_or_init(|| {
+        rustls_native_certs::load_native_certs()
+            .certs
+            .iter()
+            .filter_map(|der| reqwest::Certificate::from_der(der.as_ref()).ok())
+            .collect()
+    });
+    roots.iter().cloned().fold(
+        Client::builder(),
+        reqwest::ClientBuilder::add_root_certificate,
+    )
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Candidate {
     pub title: String,
@@ -431,7 +449,7 @@ async fn search_archive(names: &[&str], year: i32) -> Result<Vec<Candidate>, Str
         .append_pair("fl[]", "date")
         .append_pair("rows", "60")
         .append_pair("output", "json");
-    let client = Client::builder()
+    let client = http_client_builder()
         .user_agent("SmartSoundDLNA movie catalog/0.1")
         .connect_timeout(Duration::from_secs(6))
         .timeout(Duration::from_secs(12))
