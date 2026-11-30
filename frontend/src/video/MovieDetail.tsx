@@ -14,6 +14,34 @@ export type Movie = {
 };
 type Version = { uri: string; source: string; sources?: string[]; license_url?: string | null };
 type Candidate = Version & { title: string; reason: string };
+type SearchSource = {
+  name: string;
+  status: 'found' | 'empty' | 'unavailable';
+  count: number;
+  message: string;
+};
+type SearchReport = { candidates: Candidate[]; sources: SearchSource[] };
+
+function searchSummary(sources: SearchSource[], pendingCount: number) {
+  const unavailable = sources.filter((source) => source.status === 'unavailable').length;
+  const matched = sources.some((source) => source.status === 'found');
+  let summary: string;
+  if (!sources.length) summary = '本次没有可查询的资源来源。';
+  else if (unavailable === sources.length) summary = '本次搜索的来源均暂时不可用。';
+  else if (matched) summary = unavailable ? '已找到匹配版本，部分来源暂时不可用。' : '搜索已完成。';
+  else
+    summary = unavailable
+      ? '已响应的来源均未找到匹配版本，部分来源暂时不可用。'
+      : '已搜索的来源均未找到匹配版本。';
+  if (pendingCount && !matched) return summary + '本地仍有 ' + pendingCount + ' 个待确认版本。';
+  if (matched && !pendingCount) return summary + '当前没有待确认版本。';
+  return summary;
+}
+
+function hasSourcePage(source: string) {
+  return /^https?:\/\//i.test(source);
+}
+
 export type Start = (id: string, uri: string) => Promise<boolean>;
 
 function versionName(uri: string) {
@@ -43,6 +71,7 @@ export default function MovieDetail({
   const [versions, setVersions] = useState<Version[] | null>(null);
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [manual, setManual] = useState<Candidate[]>([]);
+  const [sources, setSources] = useState<SearchSource[] | null>(null);
   const cacheEpoch = useRef(0);
   const [draft, setDraft] = useState('');
   const [removing, setRemoving] = useState('');
@@ -118,13 +147,12 @@ export default function MovieDetail({
     });
   const search = () =>
     act('search', async () => {
-      cacheEpoch.current++;
-      const found = (await invoke('movie_library_search', { id: movie.id })) as Candidate[];
+      setSources(null);
+      const result = (await invoke('movie_library_search', { id: movie.id })) as SearchReport;
       if (!mounted.current) return;
-      setCandidates(found);
-      setStatus(
-        found.length ? '请核对候选版本，再决定是否收录。' : '此次搜索没有找到可收录的版本。',
-      );
+      cacheEpoch.current++;
+      setCandidates(result.candidates);
+      setSources(result.sources);
     });
   const parse = (text?: string) =>
     act('paste', async () => {
@@ -234,14 +262,6 @@ export default function MovieDetail({
       )}
       <div className="movie-section-heading">
         <h4>已收录版本</h4>
-        <button
-          type="button"
-          className="button outline"
-          disabled={!!pending}
-          onClick={() => void search()}
-        >
-          {pending === 'search' ? '正在搜索…' : '联网找资源'}
-        </button>
       </div>
       {versions === null ? (
         !error && <p className="field-help">正在读取版本…</p>
@@ -252,9 +272,9 @@ export default function MovieDetail({
               <strong dir="auto">{versionName(item.uri)}</strong>
               <div className="movie-actions">
                 {(item.sources || [item.source]).map((source, index) =>
-                  source === 'manual' ? (
-                    <span key={source} className="field-help">
-                      手动收录
+                  !hasSourcePage(source) ? (
+                    <span key={source} className="field-help" dir="auto">
+                      {source === 'manual' ? '手动收录' : source}
                     </span>
                   ) : (
                     <button
@@ -354,6 +374,37 @@ export default function MovieDetail({
           重试读取版本
         </button>
       )}
+      <button
+        type="button"
+        className="button outline"
+        disabled={!!pending}
+        onClick={() => void search()}
+      >
+        {pending === 'search' ? '正在搜索…' : '联网找资源'}
+      </button>
+      {sources && (
+        <div className="movie-search-report">
+          <p className="field-help" role="status">
+            {searchSummary(sources, candidates.length)}
+          </p>
+          {!!sources.length && (
+            <ul aria-label="各来源搜索结果">
+              {sources.map((source) => (
+                <li key={source.name}>
+                  <strong>{source.name}</strong>
+                  {' · '}
+                  {source.status === 'found'
+                    ? '找到 ' + source.count + ' 个版本'
+                    : source.status === 'empty'
+                      ? '没有匹配版本'
+                      : '暂时不可用'}
+                  {source.message && <p className="field-help">{source.message}</p>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
       <details className="movie-manual">
         <summary>从剪贴板或文本添加</summary>
         <label className="field-label" htmlFor="movie-share">
@@ -396,7 +447,7 @@ export default function MovieDetail({
                 <strong dir="auto">{item.title || versionName(item.uri)}</strong>
                 <p className="field-help">{item.reason}</p>
                 <div className="movie-actions">
-                  {item.source !== 'manual' && (
+                  {hasSourcePage(item.source) ? (
                     <button
                       type="button"
                       className="text-button"
@@ -405,6 +456,12 @@ export default function MovieDetail({
                     >
                       核对发布页
                     </button>
+                  ) : (
+                    item.source !== 'manual' && (
+                      <span className="field-help" dir="auto">
+                        {item.source}
+                      </span>
+                    )
                   )}
                   {item.license_url && (
                     <button

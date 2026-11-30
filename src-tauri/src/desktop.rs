@@ -438,6 +438,8 @@ pub fn run() {
         catalog::movie_library_list,
         catalog::movie_library_links,
         catalog::movie_library_search,
+        catalog::movie_library_index_settings,
+        catalog::movie_library_set_index,
         catalog::movie_library_save,
         catalog::movie_library_import,
         catalog::movie_library_start,

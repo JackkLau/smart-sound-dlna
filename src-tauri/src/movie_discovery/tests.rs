@@ -104,3 +104,68 @@ fn uses_published_torrent_filename_from_the_item() {
     doc.files[0].name = "../The Test.torrent".to_string();
     assert!(inspect(&doc, &["The Test"], 2014).is_none());
 }
+
+#[test]
+fn archive_ignores_release_labels_but_keeps_the_work_identity() {
+    let names = ["The Internet's Own Boy: The Story of Aaron Swartz"];
+    for title in [
+        "The Internet’s Own Boy - The Story of Aaron Swartz (2014) [1080p]",
+        "The Internet's Own Boy: The Story of Aaron Swartz - HD",
+        "The Internet's Own Boy: The Story of Aaron Swartz-HD",
+    ] {
+        assert!(title_matches(title, &names, 2014));
+    }
+    for title in [
+        "The Internet's Own Boy: The Story of Aaron Swartz (2020) HD",
+        "The Internet's Own Boy: The Story of Aaron Swartz Trailer HD",
+    ] {
+        assert!(!title_matches(title, &names, 2014));
+    }
+    assert!(title_matches(
+        "Sita Sings The Blues Bluray",
+        &["Sita Sings the Blues"],
+        2008
+    ));
+    assert!(!title_matches("Blade Runner 2049", &["Blade Runner"], 1982));
+}
+
+#[test]
+fn archive_prioritizes_matches_before_spending_its_metadata_budget() {
+    let mut docs = Vec::new();
+    for id in 0..15 {
+        docs.push(json!({"identifier": format!("trailer-{id}"), "title":"Sita Sings the Blues - Trailer"}));
+    }
+    docs.extend([
+        json!({"identifier":"different-year", "title":"Sita Sings the Blues", "year":2019}),
+        json!({"identifier":"unknown-year", "title":"Sita Sings the Blues"}),
+        json!({"identifier":"actual-film", "title":"Sita Sings the Blues (HD)", "date":"2008-02-11"}),
+        json!({"identifier":"actual-film", "title":"Sita Sings the Blues"}),
+    ]);
+    let docs: Vec<SearchDoc> = serde_json::from_value(json!(docs)).unwrap();
+    assert_eq!(
+        ranked_ids(&docs, &["Sita Sings the Blues"], 2008),
+        ["actual-film", "unknown-year", "different-year"]
+    );
+}
+
+#[tokio::test]
+async fn archive_keeps_completed_hits_when_another_item_times_out() {
+    let hit = Candidate {
+        title: "film".into(),
+        uri: "magnet:?xt=urn:btih:7c4b0d063fd1a41d8cd04865aa424c9a19d5fa33".into(),
+        source: "https://archive.org/details/test".into(),
+        reason: String::new(),
+        license_url: String::new(),
+    };
+    let work = stream::iter([(0, Ok(Some(hit)))]).chain(stream::pending());
+    let results = collect_archive(work, tokio::time::Instant::now())
+        .await
+        .unwrap();
+    assert_eq!(results.len(), 1);
+    assert!(results[0].reason.contains("未能读取"));
+
+    let error = collect_archive(stream::pending(), tokio::time::Instant::now())
+        .await
+        .unwrap_err();
+    assert!(error.contains("超时"));
+}

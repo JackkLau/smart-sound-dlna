@@ -1,6 +1,6 @@
 [package]
 name = "xiaomi-dlna-desktop"
-version = "0.11.0"
+version = "0.11.1"
 edition = "2021"
 rust-version = "1.90"
 description = "Local music casting for Xiaomi DLNA speakers"
@@ -37,7 +37,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["io", "rt"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "stream", "json"] }
 roxmltree = "0.20"
 if-addrs = "0.14"
 socket2 = "0.6"

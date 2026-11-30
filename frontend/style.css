@@ -496,6 +496,9 @@ input[type="range"]::-moz-range-thumb { width: 12px; height: 12px; border: 2px s
 .movie-score { font-size: 26px; }
 .movie-section-heading { margin: 18px 0 8px; flex-wrap: wrap; }
 .movie-detail h4 { margin: 0; }
+.movie-search-report ul { margin: 6px 0; padding-inline-start: 20px; }
+.movie-search-report li + li { margin-top: 4px; }
+.movie-search-report li .field-help { margin: 2px 0; }
 .movie-detail .movie-versions { padding: 0; margin: 0; }
 .movie-versions li { padding: 10px 0; border-bottom: 1px solid var(--color-line); }
 .movie-versions .movie-actions, .movie-manual .movie-actions { margin-top: 6px; }

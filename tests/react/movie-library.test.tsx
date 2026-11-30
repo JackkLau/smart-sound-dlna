@@ -26,7 +26,11 @@ it('browses offline, requires confirmation before saving a candidate and explici
     if (command === 'movie_library_candidates') return [];
     if (command === 'movie_library_list') return [movie];
     if (command === 'movie_library_links') return saved.slice();
-    if (command === 'movie_library_search') return [candidate];
+    if (command === 'movie_library_search')
+      return {
+        candidates: [candidate],
+        sources: [{ name: 'Internet Archive', status: 'found', count: 1, message: '' }],
+      };
     if (command === 'movie_library_remove') {
       saved.length = 0;
       return null;
@@ -203,4 +207,88 @@ it('refreshes one film while retaining offline evidence, then removes a newly in
   expect(screen.queryByRole('region', { name: '影片详情' })).not.toBeInTheDocument();
   expect(invoke).toHaveBeenCalledWith('movie_library_refresh', { id: movie.id });
   expect(invoke).not.toHaveBeenCalledWith('movie_library_sync');
+});
+
+it('reports each source separately and preserves cached candidates throughout retries', async () => {
+  const cached = { ...candidate, source: '自定义 Torznab · 片库索引' };
+  const unavailable = { name: '来源 A', status: 'unavailable', count: 0, message: '连接超时' };
+  const empty = { name: '来源 B', status: 'empty', count: 0, message: '' };
+  const found = { ...empty, status: 'found', count: 2 };
+  const responses = [
+    { sources: [unavailable], candidates: [cached] },
+    { sources: [unavailable, empty], candidates: [cached] },
+    { sources: [unavailable, found], candidates: [cached, candidate] },
+    { sources: [empty], candidates: [] },
+  ];
+  const invoke = vi.fn(async (command: string) => {
+    if (command === 'movie_library_list') return [movie];
+    if (command === 'movie_library_links') return [cached];
+    if (command === 'movie_library_candidates') return [cached];
+    if (command === 'movie_library_search') return responses.shift();
+    return [];
+  });
+  render(<MovieLibrary invoke={invoke} onClose={() => {}} start={async () => false} canStart />);
+  fireEvent.click(await screen.findByRole('button', { name: /测试电影/ }));
+  const saved = await screen.findByRole('list', { name: '已收录版本' });
+  expect(within(saved).getByText(cached.source)).toBeVisible();
+  expect(within(saved).queryByRole('button', { name: /查看来源/ })).not.toBeInTheDocument();
+  const pending = await screen.findByRole('region', { name: '候选版本' });
+  expect(within(pending).getByText(cached.source)).toBeVisible();
+  expect(within(pending).queryByRole('button', { name: '核对发布页' })).not.toBeInTheDocument();
+
+  const search = screen.getByRole('button', { name: '联网找资源' });
+  fireEvent.click(search);
+  expect(
+    await screen.findByText('本次搜索的来源均暂时不可用。本地仍有 1 个待确认版本。'),
+  ).toBeVisible();
+  expect(screen.getByText('连接超时')).toBeVisible();
+  fireEvent.click(search);
+  expect(
+    await screen.findByText(
+      '已响应的来源均未找到匹配版本，部分来源暂时不可用。本地仍有 1 个待确认版本。',
+    ),
+  ).toBeVisible();
+  expect(screen.getByRole('list', { name: '各来源搜索结果' })).toHaveTextContent(
+    '来源 B · 没有匹配版本',
+  );
+  fireEvent.click(search);
+  expect(await screen.findByText('已找到匹配版本，部分来源暂时不可用。')).toBeVisible();
+  expect(screen.getByRole('list', { name: '各来源搜索结果' })).toHaveTextContent(
+    '来源 B · 找到 2 个版本',
+  );
+  expect(within(pending).getByRole('button', { name: '核对发布页' })).toBeVisible();
+  fireEvent.click(search);
+  expect(await screen.findByText('已搜索的来源均未找到匹配版本。')).toBeVisible();
+  expect(screen.queryByRole('region', { name: '候选版本' })).not.toBeInTheDocument();
+});
+
+it('allows a completed batch to search again after an index is configured', async () => {
+  const endpoint = 'http://localhost:9696/1/api';
+  let enabled = false;
+  const invoke = vi.fn(async (command: string) => {
+    if (command === 'movie_library_list') return [movie];
+    if (command === 'movie_library_batch_status')
+      return {
+        total: 1,
+        processed: enabled ? 0 : 1,
+        pending_review: 0,
+        failed: 0,
+        done: !enabled,
+        message: '',
+      };
+    if (command === 'movie_library_index_settings') return { endpoint: '', has_api_key: false };
+    if (command === 'movie_library_set_index') {
+      enabled = true;
+      return { endpoint, has_api_key: false };
+    }
+    return [];
+  });
+  render(<MovieLibrary invoke={invoke} onClose={() => {}} start={async () => false} canStart />);
+  const batch = await screen.findByRole('button', { name: '批量查找资源' });
+  await waitFor(() => expect(batch).toBeDisabled());
+  fireEvent.click(screen.getByText('搜索来源设置'));
+  fireEvent.change(await screen.findByLabelText('Torznab 地址'), { target: { value: endpoint } });
+  fireEvent.click(screen.getByRole('button', { name: '保存索引' }));
+  await waitFor(() => expect(batch).toBeEnabled());
+  expect(invoke).toHaveBeenCalledWith('movie_library_set_index', { endpoint, apiKey: null });
 });

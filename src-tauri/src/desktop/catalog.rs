@@ -2,7 +2,7 @@ use super::{magnet, video_magnet_start, AppState, PickerGuard};
 use crate::{
     catalog_queue::{BatchStatus, Queue},
     douban_catalog::{CatalogSync, RefreshReport, SyncReport},
-    movie_discovery::{self, Candidate},
+    movie_discovery::{self, torznab, Candidate, SearchReport},
     movie_library::{Link, Movie, Store},
 };
 use std::{
@@ -17,6 +17,7 @@ pub(super) struct Catalog {
     db: Result<Arc<Store>, String>,
     sync: CatalogSync,
     queue: Queue,
+    index: Arc<torznab::SettingsStore>,
 }
 
 impl Catalog {
@@ -30,6 +31,7 @@ impl Catalog {
             db,
             sync: CatalogSync::new(directory.join("douban-sync.json")),
             queue: Queue::new(path),
+            index: Arc::new(torznab::SettingsStore::new(directory)),
         }
     }
 
@@ -68,13 +70,36 @@ pub(super) async fn movie_library_links(
 pub(super) async fn movie_library_search(
     id: String,
     state: State<'_, AppState>,
-) -> Result<Vec<Candidate>, String> {
+) -> Result<SearchReport, String> {
     let db = state.catalog.db()?;
     let key = id.clone();
     let movie = blocking(move || db.get(&key)).await?;
-    let found = movie_discovery::search(&movie.title, &movie.original, movie.year).await?;
-    state.catalog.queue.remember(&id, &found)?;
-    state.catalog.queue.candidates(&id)
+    let settings = state.catalog.index.clone();
+    let index = blocking(move || settings.load()).await;
+    let mut report = movie_discovery::search(&movie, index).await?;
+    state.catalog.queue.remember(&id, &report.candidates)?;
+    report.candidates = state.catalog.queue.candidates(&id)?;
+    Ok(report)
+}
+
+#[tauri::command]
+pub(super) async fn movie_library_index_settings(
+    state: State<'_, AppState>,
+) -> Result<torznab::SettingsView, String> {
+    let settings = state.catalog.index.clone();
+    blocking(move || settings.view()).await
+}
+
+#[tauri::command]
+pub(super) async fn movie_library_set_index(
+    endpoint: String,
+    api_key: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<torznab::SettingsView, String> {
+    let settings = state.catalog.index.clone();
+    let view = blocking(move || settings.save(&endpoint, api_key.as_deref())).await?;
+    state.catalog.queue.reset_searches()?;
+    Ok(view)
 }
 
 #[tauri::command]
@@ -177,7 +202,7 @@ fn bundled_pages() -> &'static std::collections::HashSet<url::Url> {
     })
 }
 
-fn source_page(input: &str) -> Result<url::Url, String> {
+fn source_page(input: &str, known_evidence: bool) -> Result<url::Url, String> {
     let mut url = url::Url::parse(input).map_err(|_| "无效的来源网址。")?;
     if url.scheme() == "http" && url.host_str() == Some("creativecommons.org") {
         url.set_scheme("https").map_err(|_| "许可来源网址无效。")?;
@@ -215,7 +240,11 @@ fn source_page(input: &str) -> Result<url::Url, String> {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
         }
-        _ => bundled,
+        _ => {
+            bundled
+                || torznab::public_page(&url)
+                || (known_evidence && movie_discovery::is_evidence_page(&url))
+        }
     };
     if !valid
         || url.scheme() != "https"
@@ -230,8 +259,14 @@ fn source_page(input: &str) -> Result<url::Url, String> {
 }
 
 #[tauri::command]
-pub(super) async fn movie_library_open_source(url: String) -> Result<(), String> {
-    let url = source_page(&url)?;
+pub(super) async fn movie_library_open_source(
+    url: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let peer_page =
+        url::Url::parse(&url).is_ok_and(|parsed| movie_discovery::is_evidence_page(&parsed));
+    let known = peer_page && state.catalog.queue.knows_evidence_page(&url)?;
+    let url = source_page(&url, known)?;
     blocking(move || {
         #[cfg(target_os = "macos")]
         let opener = "/usr/bin/open";
@@ -274,7 +309,9 @@ pub(super) async fn movie_library_batch_advance(
     state: State<'_, AppState>,
 ) -> Result<BatchStatus, String> {
     let db = state.catalog.db()?;
-    state.catalog.queue.advance(&db).await
+    let settings = state.catalog.index.clone();
+    let index = blocking(move || settings.load()).await;
+    state.catalog.queue.advance(&db, index).await
 }
 
 #[tauri::command]
@@ -323,7 +360,7 @@ mod tests {
             "https://movie.douban.com/subject/1234/",
             "https://archive.org/details/BigBuckBunny_328",
         ] {
-            assert!(source_page(good).is_ok());
+            assert!(source_page(good, false).is_ok());
         }
         for bad in [
             "file:///tmp/file",
@@ -333,7 +370,7 @@ mod tests {
             "https://movie.douban.com:444/subject/123/",
             "https://archive.org/details/",
         ] {
-            assert!(source_page(bad).is_err());
+            assert!(source_page(bad, false).is_err());
         }
     }
 }
