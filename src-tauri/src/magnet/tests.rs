@@ -273,3 +273,57 @@ async fn rpc_download_controls_and_duplicate_protection() {
     );
     server.abort();
 }
+
+#[test]
+fn combines_bounded_discovery_paths_only_for_the_same_hash() {
+    let metadata = "https://archive.org/download/Public_Film/Public_Film_archive.torrent";
+    let data = "https://fedi.video/static/web-videos/54af8623-a44e-40ef-a400-71bc638c9b46-720.mp4";
+    let mut newer = url::Url::parse(&uri()).unwrap();
+    newer
+        .query_pairs_mut()
+        .append_pair("tr", "udp://tracker.example:80")
+        .append_pair("xs", metadata)
+        .append_pair("ws", data);
+    let original =
+        format!("magnet:?xt=urn:btih:{HEX}&dn=first&tr=https%3A%2F%2Ftracker.example%2Fa");
+    let merged = merge_magnet_sources(&original, newer.as_str()).unwrap();
+    let url = url::Url::parse(&merged).unwrap();
+    assert_eq!(parse_magnet(&merged).unwrap().1, "first");
+    assert_eq!(url.query_pairs().filter(|(key, _)| key == "tr").count(), 2);
+    assert_eq!(Hints::read(&url).metadata.unwrap().as_str(), metadata);
+    assert_eq!(Hints::read(&url).video.unwrap().as_str(), data);
+    let twice = merge_magnet_sources(&merged, newer.as_str()).unwrap();
+    assert_eq!(twice, merged);
+    assert_eq!(parse_magnet(&merged).unwrap().2, merged);
+    let twice = url::Url::parse(&twice).unwrap();
+    assert_eq!(
+        twice.query_pairs().filter(|(key, _)| key == "tr").count(),
+        2
+    );
+    assert!(merge_magnet_sources(&merged, &original.replace(HEX, &"f".repeat(40))).is_err());
+}
+
+#[test]
+fn rejects_off_origin_and_ambiguous_publisher_hints() {
+    for raw in [
+        "https://archive.org.evil.test/download/test/test.torrent",
+        "https://archive.org/download/x/f%2Ft.torrent",
+        "https://archive.org/download/x/f%252Ft.torrent",
+        "https://other@archive.org/download/x/f.torrent",
+        "https://nyaa.si/download/12.torrent?redir=1",
+        "http://nyaa.si/download/12.torrent",
+        "https://nyaa.si/download/0.torrent",
+        "https://fedi.video/static/web-videos/nomedia.mp4",
+        "https://localhost/static/web-videos/54af8623-a44e-40ef-a400-71bc638c9b46-720.mp4",
+    ] {
+        let u = url::Url::parse(raw).unwrap();
+        assert!(
+            !trusted_torrent_source(&u) && !trusted_web_seed(&u),
+            "{raw}"
+        );
+    }
+    assert!(trusted_torrent_source(
+        &url::Url::parse("https://nyaa.si/download/2048224.torrent").unwrap()
+    ));
+    assert!(trusted_torrent_source(&url::Url::parse("https://fedi.video/lazy-static/torrents/b8490132-5eac-4db2-b3a5-acd96487a6f1-720.torrent").unwrap()));
+}

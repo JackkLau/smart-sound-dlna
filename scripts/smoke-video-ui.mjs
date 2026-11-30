@@ -5,6 +5,72 @@ import { existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { chromium, expect } from '@playwright/test';
 
+async function checkMovieScroll(page, viewport) {
+  await page.setViewportSize(viewport);
+  const opener = page.getByRole('button', { name: '浏览电影资源库' });
+  await opener.click();
+  const modal = page.getByRole('dialog', { name: '电影资源库' });
+  const list = modal.getByRole('list', { name: '影片列表' });
+  const body = modal.locator('.dialog-body');
+  const frame = () => modal.evaluate((el) => [el.offsetTop, el.offsetHeight, el.clientWidth]);
+  const offset = () => body.evaluate((el) => el.scrollTop);
+  const query = modal.getByRole('searchbox');
+  await expect(list.getByRole('button')).toHaveCount(16);
+  const expanded = await frame();
+  await query.fill('没有这部');
+  await expect(list.getByRole('button')).toHaveCount(0);
+  expect(await frame()).toEqual(expanded);
+  await query.fill('');
+  await expect(list.getByRole('button')).toHaveCount(16);
+  await list.getByRole('button').first().click();
+  await modal.getByRole('button', { name: '联网找资源' }).click();
+  await page.waitForFunction(() => typeof window.finishMovieLookup === 'function');
+  const reading = await offset();
+  await page.evaluate(() => {
+    window.finishMovieLookup();
+    delete window.finishMovieLookup;
+  });
+  await expect(modal.getByRole('region', { name: '候选版本' }).getByRole('listitem')).toHaveCount(
+    24,
+  );
+  expect(await frame()).toEqual(expanded);
+  expect(await offset()).toBe(reading);
+
+  const wheel = async () => {
+    await page.evaluate(() => {
+      window.afterWheel = new Promise((resolve) => {
+        window.addEventListener(
+          'wheel',
+          () => requestAnimationFrame(() => requestAnimationFrame(resolve)),
+          { once: true },
+        );
+      });
+    });
+    await page.mouse.wheel(0, 180);
+    await page.waitForFunction(() => window.afterWheel);
+  };
+  await body.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  await list.scrollIntoViewIfNeeded();
+  await list.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await list.hover();
+  const atBoundary = await offset();
+  await wheel();
+  expect(await offset()).toBe(atBoundary);
+  const background = await page.evaluate(() => scrollY);
+  await page.mouse.move(2, 2);
+  await wheel();
+  expect(await page.evaluate(() => scrollY)).toBe(background);
+  await modal.getByRole('button', { name: '关闭电影资源库' }).click();
+  await expect(opener).toBeFocused();
+  expect(await page.evaluate(() => getComputedStyle(document.documentElement).overflowY)).not.toBe(
+    'hidden',
+  );
+}
+
 const server = createServer(async (request, response) => {
   const asset = new URL(request.url, 'http://localhost').pathname.slice(1) || 'index.html';
   if (asset === 'favicon.ico') return response.writeHead(204).end();
@@ -110,6 +176,48 @@ try {
       core: {
         invoke: async (command, args = {}) => {
           window.videoCalls.push({ command, args });
+          if (command === 'movie_library_list') {
+            return Array.from({ length: 32 }, (_, i) => ({
+              id: String(i + 1),
+              title: '滚动验证影片 ' + String(i + 1).padStart(2, '0'),
+              original: '',
+              year: 2010,
+              rating_tenths: 85,
+              observed: '2026-11-30',
+              resource_count: 0,
+            })).filter((film) => film.title.includes(args.query || ''));
+          }
+          if (
+            [
+              'movie_library_links',
+              'movie_library_candidates',
+              'movie_library_review_ids',
+            ].includes(command)
+          )
+            return [];
+          if (command === 'movie_library_batch_status')
+            return {
+              processed: 0,
+              total: 32,
+              pending_review: 0,
+              failed: 0,
+              done: false,
+              message: '',
+            };
+          if (command === 'movie_library_search') {
+            await new Promise((resolve) => {
+              window.finishMovieLookup = resolve;
+            });
+            return {
+              candidates: Array.from({ length: 24 }, (_, i) => ({
+                title: '已核对的电影版本 ' + i,
+                uri: 'magnet:?xt=urn:btih:' + String(i + 1).padStart(40, '0'),
+                reason: '匹配',
+                source: '本地索引',
+              })),
+              sources: [{ name: '已有索引', status: 'found', count: 24, message: '' }],
+            };
+          }
           if (command === 'get_config')
             return { formats: ['mp3', 'flac'], max_tracks: 20000, video_casting_enabled: true };
           if (command === 'get_features')
@@ -310,6 +418,8 @@ try {
   const navigation = page.getByRole('navigation', { name: '媒体类型' });
   await navigation.getByRole('button', { name: '影视', exact: true }).click();
   await expect(page.locator('#video-title')).toBeVisible();
+  await checkMovieScroll(page, { width: 390, height: 640 });
+  await checkMovieScroll(page, { width: 1180, height: 850 });
   const download = page.getByRole('region', { name: '磁力下载' });
   await download
     .getByRole('textbox', { name: '影片磁力链接' })
@@ -490,7 +600,7 @@ try {
   ).toBe(1);
   expect(errors).toEqual([]);
   console.log(
-    'Video browser flow passed: recent history/selection/removal, preparation isolation, explicit handoff, diagnostics/export cancellation, explicit recheck without replay, failure, recovery, select popup and narrow layout.',
+    'Video browser flow passed: stable movie-library scrolling, recent history/selection/removal, preparation isolation, explicit handoff, diagnostics/export cancellation, explicit recheck without replay, failure, recovery, select popup and narrow layout.',
   );
 } finally {
   await browser.close();

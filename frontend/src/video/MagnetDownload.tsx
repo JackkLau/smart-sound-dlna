@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { ClearableInput } from '../components.jsx';
+import { formatBytes as bytes } from './formatBytes';
 import type { Invoke } from './types';
 import { videoMessage } from './useVideo';
 import MovieLibrary from './MovieLibrary';
@@ -35,17 +36,6 @@ function downloadState(value: unknown): Download | null {
     throw new Error('下载状态无法读取，请重新检查。');
   }
   return task;
-}
-
-function bytes(value: number): string {
-  for (const [unit, divisor] of [
-    ['GiB', 1024 ** 3],
-    ['MiB', 1024 ** 2],
-    ['KiB', 1024],
-  ] as const) {
-    if (value >= divisor) return (value / divisor).toFixed(1) + ' ' + unit;
-  }
-  return Math.max(0, Math.floor(value)) + ' B';
 }
 
 export default function MagnetDownload({

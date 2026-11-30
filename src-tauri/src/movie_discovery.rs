@@ -1,10 +1,13 @@
 //! Discover public film releases; saving a candidate is a separate user action.
 mod aliases;
+pub(crate) mod nyaa;
 mod peertube;
+mod quality;
 mod sources;
 pub(crate) mod torznab;
 
 pub(crate) use peertube::is_evidence_page;
+pub(crate) use quality::Quality;
 pub(crate) use sources::{search, SearchReport};
 
 use futures_util::{stream, StreamExt};
@@ -20,7 +23,7 @@ use url::Url;
 
 // The catalog accepts system-trusted HTTPS proxies. Loading the macOS keychain
 // once here keeps that work out of latency-sensitive DLNA playback requests.
-fn http_client_builder() -> reqwest::ClientBuilder {
+pub(crate) fn http_client_builder() -> reqwest::ClientBuilder {
     static SYSTEM_ROOTS: std::sync::OnceLock<Vec<reqwest::Certificate>> =
         std::sync::OnceLock::new();
     let roots = SYSTEM_ROOTS.get_or_init(|| {
@@ -44,6 +47,8 @@ pub struct Candidate {
     pub reason: String,
     #[serde(default)]
     pub license_url: String,
+    #[serde(default)]
+    pub quality: Quality,
 }
 
 #[derive(Deserialize)]
@@ -75,6 +80,8 @@ struct Item {
 #[derive(Deserialize)]
 struct ArchiveFile {
     name: String,
+    #[serde(default)]
+    height: Value,
     #[serde(default)]
     private: Value,
 }
@@ -341,7 +348,12 @@ fn inspect<'a>(item: &'a Item, names: &[&str], year: i32) -> Option<Release<'a>>
     })
 }
 
-fn torrent_magnet(raw: &[u8], title: &str) -> Option<String> {
+fn torrent_magnet(
+    raw: &[u8],
+    title: &str,
+    source: &Url,
+    published: &[ArchiveFile],
+) -> Option<(String, Quality)> {
     let t = librqbit::torrent_from_bytes(raw).ok()?;
     if t.info.data.private {
         return None;
@@ -351,6 +363,9 @@ fn torrent_magnet(raw: &[u8], title: &str) -> Option<String> {
         .query_pairs_mut()
         .append_pair("xt", &format!("urn:btih:{}", t.info_hash.as_string()))
         .append_pair("dn", title);
+    if crate::magnet::trusted_torrent_source(source) {
+        magnet.query_pairs_mut().append_pair("xs", source.as_str());
+    }
     for tracker in t.iter_announce().take(32) {
         let Some(url) = std::str::from_utf8(tracker.as_ref())
             .ok()
@@ -373,7 +388,7 @@ fn torrent_magnet(raw: &[u8], title: &str) -> Option<String> {
         }
     }
     let info = t.info.data.validate().ok()?;
-    let supports_video = info.iter_file_details().any(|f| {
+    let mut videos = info.iter_file_details().filter(|f| {
         f.len > 0
             && !f.attrs().padding
             && !f.attrs().symlink
@@ -388,7 +403,23 @@ fn torrent_magnet(raw: &[u8], title: &str) -> Option<String> {
                         .any(|v| ext.eq_ignore_ascii_case(v))
                 })
     });
-    supports_video.then_some(magnet.to_string())
+    let first = videos.next()?;
+    let quality = if videos.next().is_none() {
+        let path = first.filename.to_pathbuf();
+        let height = published
+            .iter()
+            .find(|file| std::path::Path::new(&file.name) == path && !flag(&file.private))
+            .and_then(|file| {
+                file.height
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .or_else(|| file.height.as_str()?.parse().ok())
+            });
+        Quality::new(height, Some(first.len), None)
+    } else {
+        Quality::default()
+    };
+    Some((magnet.to_string(), quality))
 }
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
@@ -412,19 +443,18 @@ async fn candidate(
     let Some(release) = inspect(&item, names, year) else {
         return Ok(None);
     };
-    let raw = fetch(
-        client,
-        archive_url(&["download", id, release.torrent]),
-        4 * 1024 * 1024,
+    let source = archive_url(&["download", id, release.torrent]);
+    let raw = fetch(client, source.clone(), 4 * 1024 * 1024).await?;
+    Ok(
+        torrent_magnet(&raw, release.title, &source, &item.files).map(|(uri, quality)| Candidate {
+            uri,
+            quality,
+            title: release.title.to_owned(),
+            source: archive_url(&["details", id]).into(),
+            reason: release.reason,
+            license_url: release.license.to_owned(),
+        }),
     )
-    .await?;
-    Ok(torrent_magnet(&raw, release.title).map(|uri| Candidate {
-        uri,
-        title: release.title.to_owned(),
-        source: archive_url(&["details", id]).into(),
-        reason: release.reason,
-        license_url: release.license.to_owned(),
-    }))
 }
 
 /// Dropping the future cancels pending HTTP operations. Work is bounded per source and per search.

@@ -1,9 +1,9 @@
 use super::{magnet, video_magnet_start, AppState, PickerGuard};
 use crate::{
-    catalog_queue::{BatchStatus, Queue},
+    catalog_queue::{BatchStatus, Queue, RankedLink},
     douban_catalog::{CatalogSync, RefreshReport, SyncReport},
     movie_discovery::{self, torznab, Candidate, SearchReport},
-    movie_library::{Link, Movie, Store},
+    movie_library::{Movie, Store},
 };
 use std::{
     io::Read,
@@ -61,9 +61,10 @@ pub(super) async fn movie_library_list(
 pub(super) async fn movie_library_links(
     id: String,
     state: State<'_, AppState>,
-) -> Result<Vec<Link>, String> {
+) -> Result<Vec<RankedLink>, String> {
     let db = state.catalog.db()?;
-    blocking(move || db.links(&id)).await
+    let queue = state.catalog.queue.clone();
+    blocking(move || queue.rank_links(&id, db.links(&id)?)).await
 }
 
 #[tauri::command]
@@ -165,9 +166,12 @@ pub(super) async fn movie_library_start(
     let db = state.catalog.db()?;
     let uri = blocking(move || {
         db.get(&id)?;
+        let hash = crate::magnet::parse_magnet(&uri)?.0;
         db.links(&id)?
             .into_iter()
-            .find(|link| link.uri == uri)
+            .find(|link| {
+                crate::magnet::parse_magnet(&link.uri).is_ok_and(|stored| stored.0 == hash)
+            })
             .map(|link| link.uri)
             .ok_or_else(|| "请先确认并收录这个资源。".to_string())
     })
@@ -242,6 +246,7 @@ fn source_page(input: &str, known_evidence: bool) -> Result<url::Url, String> {
         }
         _ => {
             bundled
+                || movie_discovery::nyaa::public_page(&url)
                 || torznab::public_page(&url)
                 || (known_evidence && movie_discovery::is_evidence_page(&url))
         }

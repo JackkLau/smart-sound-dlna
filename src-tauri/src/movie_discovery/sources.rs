@@ -1,4 +1,4 @@
-use super::{aliases, peertube, search_archive, torznab, Candidate};
+use super::{aliases, nyaa, peertube, search_archive, torznab, Candidate};
 use crate::{magnet::parse_magnet, movie_library::Movie};
 use serde::Serialize;
 use std::{collections::HashSet, future::Future, time::Duration};
@@ -105,11 +105,12 @@ pub(crate) async fn search(
     let year = movie.year;
     let rarbg = torznab::Index::public_rarbg();
     let torlock = torznab::Index::public_torlock();
-    let (archive, peer, rarbg, torlock, custom) = tokio::join!(
+    let (archive, peer, rarbg, torlock, nyaa, custom) = tokio::join!(
         search_archive(&names, year),
         bounded(peertube::search(&names, year)),
         bounded(torznab::search(&rarbg, &names, year)),
         bounded(torznab::search(&torlock, &names, year)),
+        bounded(nyaa::search(&names, year)),
         async {
             match custom {
                 Ok(Some(index)) => Some(bounded(torznab::search(&index, &names, year)).await),
@@ -123,6 +124,7 @@ pub(crate) async fn search(
     report.include("PeerTube · Sepia Search", peer);
     report.include("TheRARBG", rarbg);
     report.include("TorLock", torlock);
+    report.include("Nyaa", nyaa);
     if let Some(custom) = custom {
         report.include("自定义 Torznab", custom);
     }

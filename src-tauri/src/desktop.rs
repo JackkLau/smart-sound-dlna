@@ -143,6 +143,11 @@ async fn video_magnet_start(
         return Err("请先完成已打开的文件选择窗口。".into());
     }
     let guard = PickerGuard(state.picker_busy.clone());
+    let dht_cache = app
+        .path()
+        .app_cache_dir()
+        .ok()
+        .map(|dir| dir.join("torrent-dht.json"));
     let path = tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
         app.dialog()
@@ -155,7 +160,7 @@ async fn video_magnet_start(
     .await
     .map_err(|error| error.to_string())??;
     match path {
-        Some(path) => state.magnets.start(link, path).map(Some),
+        Some(path) => state.magnets.start(link, path, dht_cache).map(Some),
         None => Ok(state.magnets.status()),
     }
 }

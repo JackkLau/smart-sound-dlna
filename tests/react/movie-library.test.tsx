@@ -292,3 +292,41 @@ it('allows a completed batch to search again after an index is configured', asyn
   await waitFor(() => expect(batch).toBeEnabled());
   expect(invoke).toHaveBeenCalledWith('movie_library_set_index', { endpoint, apiKey: null });
 });
+
+it('shows quality and dates for cached reports and distinguishes zero seeds from missing data', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const rows = [
+    {
+      ...candidate,
+      quality: {
+        resolution: 2160,
+        size_bytes: 3 * 1024 ** 3,
+        seeders: 12,
+        seeders_checked_at: now,
+      },
+    },
+    {
+      ...candidate,
+      uri: uri.replace(/1/g, '2'),
+      quality: { resolution: 1080, size_bytes: null, seeders: 0, seeders_checked_at: now - 172800 },
+    },
+    {
+      ...candidate,
+      uri: uri.replace(/1/g, '3'),
+      quality: { resolution: 720, size_bytes: null, seeders: null, seeders_checked_at: null },
+    },
+  ];
+  const invoke = vi.fn(async (command: string) => {
+    if (command === 'movie_library_list') return [movie];
+    if (command === 'movie_library_links') return rows.slice(0, 1);
+    if (command === 'movie_library_candidates') return rows.slice(1);
+    if (command === 'movie_library_batch_status')
+      return { total: 1, processed: 0, pending_review: 2, failed: 0, done: false, message: '' };
+    return [];
+  });
+  render(<MovieLibrary invoke={invoke} onClose={() => {}} start={async () => false} canStart />);
+  fireEvent.click(await screen.findByRole('button', { name: /测试电影/ }));
+  expect(await screen.findByText(/2160p · 3.0 GiB · 索引报告做种数 12/)).toBeVisible();
+  expect(await screen.findByText(/1080p · 历史做种数 0/)).toBeVisible();
+  expect(await screen.findByText('720p · 做种数未知')).toBeVisible();
+});

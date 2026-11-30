@@ -3,12 +3,12 @@ mod settings;
 pub(crate) use settings::{SettingsStore, SettingsView};
 
 use super::{backoff, Candidate};
-use crate::magnet::parse_magnet;
+use crate::magnet::{merge_magnet_sources, parse_magnet};
 use futures_util::StreamExt;
 use reqwest::{redirect::Policy, Client};
 use roxmltree::Node;
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     sync::Mutex,
     time::{Duration, Instant, SystemTime},
 };
@@ -144,7 +144,12 @@ fn year_word(text: &str) -> Option<i32> {
         .filter(|y| (1880..=2200).contains(y))
 }
 
-fn release_match(title: &str, names: &[&str], year: i32, listed_year: Option<i32>) -> Option<bool> {
+pub(super) fn release_match(
+    title: &str,
+    names: &[&str],
+    year: i32,
+    listed_year: Option<i32>,
+) -> Option<bool> {
     if listed_year.is_some_and(|value| value != year) {
         return None;
     }
@@ -327,30 +332,42 @@ fn parse_feed(
         } else {
             "片名匹配，索引未提供作品年份，需核对".into()
         };
-        let availability = seeders.map_or_else(
-            || "节点状态未知".into(),
-            |n| format!("索引报告 {n} 个做种节点"),
-        );
+        let size = field(item, "size")
+            .or_else(|| attr(item, "size"))
+            .and_then(|s| s.parse().ok())
+            .or_else(|| {
+                item.children()
+                    .find(|n| n.has_tag_name("enclosure"))?
+                    .attribute("length")?
+                    .parse()
+                    .ok()
+            });
+        let quality = super::Quality::new(super::Quality::resolution_in(title), size, seeders);
         let candidate = Candidate {
             title: title.to_owned(),
             uri,
             source,
-            reason: format!(
-                "{}：{year_reason}；{availability}；索引未提供发行许可。",
-                index.label
-            ),
+            reason: format!("{}：{year_reason}；索引未提供发行许可。", index.label),
             license_url: String::new(),
+            quality,
         };
-        results.push((seeders, hash, candidate));
+        results.push((hash, candidate));
     }
-    results.sort_by_key(|(seeders, _, _)| std::cmp::Reverse(*seeders));
-    let mut seen = HashSet::new();
-    Ok(results
-        .into_iter()
-        .filter(|(_, hash, _)| seen.insert(hash.clone()))
-        .map(|(_, _, c)| c)
-        .take(24)
-        .collect())
+    let now = super::Quality::now();
+    results.sort_by_key(|(_, c)| std::cmp::Reverse(c.quality.rank(now)));
+    let mut unique = Vec::<Candidate>::new();
+    let mut positions = HashMap::<String, usize>::new();
+    for (hash, candidate) in results {
+        if let Some(index) = positions.get(&hash) {
+            let first = &mut unique[*index];
+            first.uri = merge_magnet_sources(&first.uri, &candidate.uri)?;
+            first.quality.combine_observations(&candidate.quality);
+        } else if unique.len() < 24 {
+            positions.insert(hash, unique.len());
+            unique.push(candidate);
+        }
+    }
+    Ok(unique)
 }
 
 async fn request(client: &Client, index: &Index, term: &str) -> Result<Vec<u8>, String> {

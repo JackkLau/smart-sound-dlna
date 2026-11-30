@@ -74,11 +74,20 @@ fn torrent(name: &[u8]) -> Vec<u8> {
 #[test]
 fn hashes_raw_info_and_requires_supported_media() {
     let bytes = torrent(b"film.mp4");
-    let uri = Url::parse(&torrent_magnet(&bytes, "电影").unwrap()).unwrap();
+    let source = archive_url(&["download", "test", "test_archive.torrent"]);
+    let published =
+        serde_json::from_value::<Vec<ArchiveFile>>(json!([{"name":"film.mp4","height":"1080"}]))
+            .unwrap();
+    let (uri, quality) = torrent_magnet(&bytes, "电影", &source, &published).unwrap();
+    let uri = Url::parse(&uri).unwrap();
+    assert!(uri
+        .query_pairs()
+        .any(|(k, v)| k == "xs" && v == source.as_str()));
+    assert_eq!(quality.resolution, Some(1080));
     let xt = uri.query_pairs().find(|(k, _)| k == "xt").unwrap().1;
     assert_eq!(xt, "urn:btih:7c4b0d063fd1a41d8cd04865aa424c9a19d5fa33");
-    assert!(torrent_magnet(&torrent(b"film.txt"), "电影").is_none());
-    assert!(torrent_magnet(b"d4:infodee", "missing v1 information").is_none());
+    assert!(torrent_magnet(&torrent(b"film.txt"), "电影", &source, &[]).is_none());
+    assert!(torrent_magnet(b"d4:infodee", "missing v1 information", &source, &[]).is_none());
 }
 
 #[test]
@@ -156,6 +165,7 @@ async fn archive_keeps_completed_hits_when_another_item_times_out() {
         source: "https://archive.org/details/test".into(),
         reason: String::new(),
         license_url: String::new(),
+        quality: Quality::default(),
     };
     let work = stream::iter([(0, Ok(Some(hit)))]).chain(stream::pending());
     let results = collect_archive(work, tokio::time::Instant::now())

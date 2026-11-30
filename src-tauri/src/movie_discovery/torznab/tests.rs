@@ -19,7 +19,7 @@ fn authentic_feed_shapes_merge_by_hash_and_keep_release_year() {
     let old = release(
         "Sita Sings the Blues 2008 720p bluray YTS",
         &format!(
-            r#"<torznab:attr name="infohash" value="{HASH}"/><torznab:attr name="seeders" value="4"/>"#
+            r#"<torznab:attr name="infohash" value="{HASH}"/><link>magnet:?xt=urn:btih:{HASH}&amp;tr=https%3A%2F%2Flow.example%2Fannounce</link><torznab:attr name="seeders" value="4"/>"#
         ),
     );
     let current = release(
@@ -41,7 +41,15 @@ fn authentic_feed_shapes_merge_by_hash_and_keep_release_year() {
     .unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].source, PAGE);
-    assert!(found[0].reason.contains("8 个做种节点"));
+    assert_eq!(found[0].quality.seeders, Some(8));
+    assert_eq!(found[0].quality.resolution, Some(720));
+    assert!(found[0].uri.contains("low.example"));
+    assert!(found[0].quality.seeders_checked_at.is_some());
+    assert_eq!(
+        super::super::Quality::resolution_in("4K restoration [1080p]"),
+        Some(1080)
+    );
+    assert_eq!(super::super::Quality::resolution_in("reel1080p HD"), None);
     assert!(found[0].license_url.is_empty());
     assert_eq!(parse_magnet(&found[0].uri).unwrap().0, HASH);
 }
