@@ -423,33 +423,39 @@ async fn request(client: &Client, index: &Index, term: &str) -> Result<Vec<u8>, 
     Ok(bytes)
 }
 
-pub(crate) async fn search(
+pub(crate) fn search(
     index: &Index,
     names: &[&str],
     year: i32,
-) -> Result<Vec<Candidate>, String> {
-    let mut builder = Client::builder()
-        .redirect(Policy::none())
-        .user_agent("SmartSoundDLNA movie catalog/1.0")
-        .connect_timeout(Duration::from_secs(12))
-        .timeout(Duration::from_secs(19));
-    if local_endpoint(&index.endpoint) {
-        builder = builder.no_proxy();
-    }
-    let client = builder.build().map_err(|_| "无法初始化 Torznab 检索。")?;
-    for name in names
+) -> impl std::future::Future<Output = Result<Vec<Candidate>, String>> + Send + 'static {
+    // Tauri runs searches on its multithreaded executor after the invoking stack unwinds.
+    let index = index.clone();
+    let aliases: Vec<String> = names
         .iter()
         .copied()
-        .filter(|s| !s.trim().is_empty())
-        .take(3)
-    {
-        let xml = request(&client, index, name).await?;
-        let found = parse_feed(&xml, index, names, year)?;
-        if !found.is_empty() {
-            return Ok(found);
+        .filter(|name| !name.trim().is_empty())
+        .map(str::to_owned)
+        .collect();
+    async move {
+        let mut builder = Client::builder()
+            .redirect(Policy::none())
+            .user_agent("SmartSoundDLNA movie catalog/1.0")
+            .connect_timeout(Duration::from_secs(12))
+            .timeout(Duration::from_secs(19));
+        if local_endpoint(&index.endpoint) {
+            builder = builder.no_proxy();
         }
+        let client = builder.build().map_err(|_| "无法初始化 Torznab 检索。")?;
+        let names: Vec<_> = aliases.iter().map(String::as_str).collect();
+        for name in names.iter().take(3) {
+            let xml = request(&client, &index, name).await?;
+            let found = parse_feed(&xml, &index, &names, year)?;
+            if !found.is_empty() {
+                return Ok(found);
+            }
+        }
+        Ok(Vec::new())
     }
-    Ok(Vec::new())
 }
 
 #[cfg(test)]

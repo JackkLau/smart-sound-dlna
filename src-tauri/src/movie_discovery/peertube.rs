@@ -262,6 +262,21 @@ async fn index(client: &Client, name: &str) -> Result<Vec<Value>, String> {
     serde_json::from_value(page["data"].take()).map_err(|_| "PeerTube 搜索结果无效。".into())
 }
 
+async fn load_versions(
+    client: &Client,
+    page: Url,
+    names: &[&str],
+    year: i32,
+) -> Result<Vec<Candidate>, String> {
+    let host_client = publisher_client(&page, client).await?;
+    let mut url = page.clone();
+    url.set_path(&format!("/api/v1/videos/{}", page_id(&page).unwrap()));
+    Ok(match get(&host_client, url).await? {
+        Some(video) => versions(&video, &page, names, year),
+        None => vec![],
+    })
+}
+
 pub(super) async fn search(names: &[&str], year: i32) -> Result<Vec<Candidate>, String> {
     let client = client_builder()
         .build()
@@ -276,8 +291,11 @@ pub(super) async fn search(names: &[&str], year: i32) -> Result<Vec<Candidate>, 
     let mut pages = Vec::new();
     let mut seen = HashSet::new();
     let mut error = None;
-    let mut searches =
-        stream::iter(terms.into_iter().take(3).map(|name| index(&client, name))).buffered(3);
+    let mut queries = Vec::new();
+    for name in terms.into_iter().take(3) {
+        queries.push(index(&client, name));
+    }
+    let mut searches = stream::iter(queries).buffered(3);
     while let Some(result) = searches.next().await {
         match result {
             Ok(videos) => {
@@ -297,19 +315,11 @@ pub(super) async fn search(names: &[&str], year: i32) -> Result<Vec<Candidate>, 
         }
     }
     pages.sort_by_key(|(undated, _)| *undated);
-    let load = |(_, page): (bool, Url)| {
-        let client = &client;
-        async move {
-            let host_client = publisher_client(&page, client).await?;
-            let mut url = page.clone();
-            url.set_path(&format!("/api/v1/videos/{}", page_id(&page).unwrap()));
-            Ok(match get(&host_client, url).await? {
-                Some(video) => versions(&video, &page, names, year),
-                None => vec![],
-            })
-        }
-    };
-    let mut work = stream::iter(pages.into_iter().take(MAX_DETAILS).map(load)).buffered(4);
+    let mut details = Vec::new();
+    for (_, page) in pages.into_iter().take(MAX_DETAILS) {
+        details.push(load_versions(&client, page, names, year));
+    }
+    let mut work = stream::iter(details).buffered(4);
     let mut found = Vec::new();
     while let Some(result) = work.next().await {
         match result {
