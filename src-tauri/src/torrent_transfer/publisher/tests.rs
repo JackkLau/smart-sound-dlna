@@ -38,13 +38,20 @@ async fn origin(bytes: Vec<u8>) -> Url {
         let mut request = [0; 1024];
         let _ = connection.read(&mut request).await;
         let _ = connection
-            .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+            )
             .await;
         for chunk in bytes.chunks(10007) {
-            if connection.write_all(chunk).await.is_err() {
-                break;
+            let header = format!("{:x}\r\n", chunk.len());
+            if connection.write_all(header.as_bytes()).await.is_err()
+                || connection.write_all(chunk).await.is_err()
+                || connection.write_all(b"\r\n").await.is_err()
+            {
+                return;
             }
         }
+        let _ = connection.write_all(b"0\r\n\r\n").await;
     });
     url
 }
