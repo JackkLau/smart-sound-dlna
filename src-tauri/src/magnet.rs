@@ -1,6 +1,8 @@
 //! Local, on-demand aria2 process. The renderer never receives RPC credentials.
+mod sources;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+pub(crate) use sources::{trusted_torrent_source, trusted_web_seed, Hints};
 use std::{
     io::Write,
     net::TcpListener,
@@ -105,16 +107,18 @@ pub fn parse_magnet(input: &str) -> Result<(String, String, String), String> {
                 );
             }
             "tr" => {
-                if trackers.len() >= 32 {
-                    return Err("单个任务最多支持 32 个 Tracker。".into());
-                }
                 let tracker = url::Url::parse(&value).map_err(|_| "Tracker 地址无效。")?;
                 if !matches!(tracker.scheme(), "http" | "https" | "udp")
                     || tracker.host_str().is_none()
                 {
                     return Err("Tracker 仅支持 HTTP、HTTPS 或 UDP 地址。".into());
                 }
-                trackers.push(value.into_owned());
+                if !trackers.iter().any(|known| known == value.as_ref()) {
+                    if trackers.len() >= 32 {
+                        return Err("单个任务最多支持 32 个 Tracker。".into());
+                    }
+                    trackers.push(value.into_owned());
+                }
             }
             // Do not accept arbitrary metadata URLs, file paths or aria2 options.
             _ => {}
@@ -133,10 +137,57 @@ pub fn parse_magnet(input: &str) -> Result<(String, String, String), String> {
     let mut pairs = url::form_urlencoded::Serializer::new(String::new());
     pairs.append_pair("xt", &format!("urn:btih:{hash}"));
     pairs.append_pair("dn", &title);
-    for tracker in trackers {
-        pairs.append_pair("tr", &tracker);
+    for (key, value) in Hints::read(&url).pairs() {
+        pairs.append_pair(key, value);
     }
-    Ok((hash, title, format!("magnet:?{}", pairs.finish())))
+    let mut canonical = format!("magnet:?{}", pairs.finish());
+    for tracker in trackers {
+        let encoded = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("tr", &tracker)
+            .finish();
+        if canonical.len() + 1 + encoded.len() <= 8192 {
+            canonical.push('&');
+            canonical.push_str(&encoded);
+        }
+    }
+    Ok((hash, title, canonical))
+}
+
+/// Preserve the existing title and combine discovery paths for the same payload.
+pub(crate) fn merge_magnet_sources(existing: &str, incoming: &str) -> Result<String, String> {
+    let (hash, _, canonical) = parse_magnet(existing)?;
+    let (next_hash, _, next) = parse_magnet(incoming)?;
+    if hash != next_hash {
+        return Err("无法合并不同种子的来源。".into());
+    }
+    let original = url::Url::parse(&canonical).map_err(|_| "磁力链接无效。")?;
+    let incoming = url::Url::parse(&next).map_err(|_| "磁力链接无效。")?;
+    let mut pairs: Vec<_> = original.query_pairs().into_owned().collect();
+    let mut merged = canonical;
+    for (key, value) in incoming.query_pairs() {
+        let count = pairs.iter().filter(|(k, _)| k == key.as_ref()).count();
+        let limit = match key.as_ref() {
+            "tr" => 32,
+            "xs" | "ws" => 1,
+            _ => continue,
+        };
+        if count >= limit
+            || pairs
+                .iter()
+                .any(|(k, v)| k == key.as_ref() && v == value.as_ref())
+        {
+            continue;
+        }
+        let append = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair(&key, &value)
+            .finish();
+        if merged.len() + 1 + append.len() <= 8192 {
+            merged.push('&');
+            merged.push_str(&append);
+            pairs.push((key.into_owned(), value.into_owned()));
+        }
+    }
+    parse_magnet(&merged).map(|(_, _, canonical)| canonical)
 }
 
 fn normalize_hash(hash: &str) -> Result<String, String> {
@@ -323,6 +374,9 @@ impl Downloader {
                 "--rpc-listen-all=false",
                 "--rpc-allow-origin-all=false",
                 "--seed-time=0",
+                "--bt-save-metadata=true",
+                "--bt-load-saved-metadata=true",
+                "--bt-request-peer-speed-limit=1M",
                 "--continue=true",
                 "--check-integrity=true",
                 "--auto-file-renaming=false",

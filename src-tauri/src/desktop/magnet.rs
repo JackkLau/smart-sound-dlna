@@ -76,6 +76,9 @@ impl MagnetLink {
         if let Some(title) = &name {
             params.append_pair("dn", title);
         }
+        for (key, value) in crate::magnet::Hints::read(&input).pairs() {
+            params.append_pair(key, value);
+        }
         for tracker in trackers {
             params.append_pair("tr", tracker.as_str());
         }
@@ -172,7 +175,12 @@ impl Downloads {
         Ok(())
     }
 
-    pub(super) fn start(&self, link: MagnetLink, destination: PathBuf) -> Result<Snapshot, String> {
+    pub(super) fn start(
+        &self,
+        link: MagnetLink,
+        destination: PathBuf,
+        dht_cache: Option<PathBuf>,
+    ) -> Result<Snapshot, String> {
         self.ensure_available()?;
         let destination = destination.canonicalize().map_err(|_| "保存目录不可用。")?;
         let directory = tempfile::Builder::new()
@@ -209,10 +217,13 @@ impl Downloads {
         let downloads = self.clone();
         tokio::spawn(async move {
             let _signal = stopped.drop_guard();
-            let transfer =
-                torrent_transfer::download(&link.uri, directory.path(), cancel, |update| {
-                    downloads.progress(&id, update)
-                });
+            let transfer = torrent_transfer::download_cached(
+                &link.uri,
+                directory.path(),
+                dht_cache,
+                cancel,
+                |update| downloads.progress(&id, update),
+            );
             let result = AssertUnwindSafe(transfer)
                 .catch_unwind()
                 .await
@@ -371,6 +382,26 @@ mod tests {
         ] {
             assert!(MagnetLink::parse(invalid).is_err());
         }
+    }
+
+    #[test]
+    fn movie_task_keeps_checked_publisher_paths_from_the_catalog() {
+        let mut magnet =
+            Url::parse("magnet:?xt=urn:btih:1122334411223344112233441122334411223344").unwrap();
+        magnet
+            .query_pairs_mut()
+            .append_pair(
+                "xs",
+                "https://archive.org/download/test/test_archive.torrent",
+            )
+            .append_pair(
+                "ws",
+                "https://fedi.video/static/web-videos/54af8623-a44e-40ef-a400-71bc638c9b46-720.mp4",
+            );
+        let (_, _, saved) = crate::magnet::parse_magnet(magnet.as_str()).unwrap();
+        let parsed = MagnetLink::parse(&saved).unwrap();
+        let hints = crate::magnet::Hints::read(&Url::parse(&parsed.uri).unwrap());
+        assert!(hints.metadata.is_some() && hints.video.is_some());
     }
 
     #[test]

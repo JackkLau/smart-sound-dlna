@@ -105,6 +105,7 @@
 *::-webkit-scrollbar-thumb:hover { background: var(--scroll-hover); }
 *::-webkit-scrollbar-thumb:active { background: var(--scroll-active); }
 html { scroll-padding-bottom: 170px; scrollbar-gutter: stable; }
+html:has(dialog:modal) { overflow-y: hidden; }
 body { margin: 0; color: var(--color-ink); font: 14px/1.6 var(--font-body); background: var(--color-background); padding-bottom: 150px; }
 button, input, select { font: inherit; }
 button, select, input[type="range"] { -webkit-tap-highlight-color: transparent; }
@@ -469,7 +470,8 @@ input[type="range"]::-moz-range-thumb { width: 12px; height: 12px; border: 2px s
 }
 
 /* Local movie catalogue uses the same modal and native transfer controls as the video workspace. */
-.movie-library-dialog { width: min(850px, calc(100vw - 32px)); max-width: 850px; }
+.movie-library-dialog { width: min(850px, calc(100vw - 32px)); max-width: 850px; height: min(48rem, calc(100dvh - 32px)); }
+.movie-library-dialog > .dialog-body { flex: 1 1 auto; }
 .movie-toolbar, .movie-actions, .movie-section-heading, .movie-list-head, .movie-detail-heading, .movie-pager { display: flex; align-items: center; gap: 10px; }
 .movie-toolbar { align-items: end; justify-content: space-between; flex-wrap: wrap; }
 .movie-query { flex: 1 1 230px; }
@@ -483,6 +485,7 @@ input[type="range"]::-moz-range-thumb { width: 12px; height: 12px; border: 2px s
 .movie-list-head input { accent-color: var(--color-primary); }
 .movie-library-dialog .movie-list, .movie-library-dialog .movie-versions { padding: 0; margin: 0; list-style: none; }
 .movie-list { max-height: 420px; overflow-y: auto; padding: 3px; }
+.movie-list, .magnet-files, .download-jobs { scrollbar-gutter: stable; overscroll-behavior-y: contain; }
 .movie-list li + li { border-top: 1px solid var(--color-line); }
 .movie-list button { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; border: 1px solid transparent; background: transparent; padding: 6px 10px; min-height: 44px; border-radius: var(--radius-control); text-align: start; }
 .movie-list button:hover { background: var(--color-background); }

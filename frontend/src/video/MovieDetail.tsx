@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { formatBytes } from './formatBytes';
 import type { Invoke } from './types';
 import { videoMessage } from './useVideo';
 
@@ -12,7 +13,40 @@ export type Movie = {
   rating_evidence?: string | null;
   resource_count: number;
 };
-type Version = { uri: string; source: string; sources?: string[]; license_url?: string | null };
+type Quality = {
+  resolution: number | null;
+  size_bytes: number | null;
+  seeders: number | null;
+  seeders_checked_at: number | null;
+};
+type Version = {
+  uri: string;
+  source: string;
+  sources?: string[];
+  license_url?: string | null;
+  quality?: Quality;
+};
+const observedTime = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric',
+  month: 'numeric',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+});
+function ReleaseQuality({ value }: { value?: Quality }) {
+  if (!value) return null;
+  const { resolution, size_bytes: size, seeders, seeders_checked_at: at } = value;
+  const parts = [];
+  if (resolution) parts.push(resolution + 'p');
+  if (size) parts.push(formatBytes(size));
+  if (seeders == null || !at) parts.push('做种数未知');
+  else {
+    const stale = Date.now() - at * 1000 > 86_400_000;
+    parts.push((stale ? '历史做种数 ' : '索引报告做种数 ') + seeders);
+    parts.push(observedTime.format(at * 1000) + ' 查询');
+  }
+  return <p className="field-help">{parts.join(' · ')}</p>;
+}
 type Candidate = Version & { title: string; reason: string };
 type SearchSource = {
   name: string;
@@ -101,7 +135,7 @@ export default function MovieDetail({
     return () => {
       active = false;
     };
-  }, [invoke, movie.id, revision]);
+  }, [invoke, movie.id, revision, cacheRevision]);
 
   useEffect(() => {
     const epoch = ++cacheEpoch.current;
@@ -153,6 +187,7 @@ export default function MovieDetail({
       cacheEpoch.current++;
       setCandidates(result.candidates);
       setSources(result.sources);
+      setRevision((value) => value + 1);
     });
   const parse = (text?: string) =>
     act('paste', async () => {
@@ -270,6 +305,7 @@ export default function MovieDetail({
           {versions.map((item) => (
             <li key={item.uri + ' ' + item.source}>
               <strong dir="auto">{versionName(item.uri)}</strong>
+              <ReleaseQuality value={item.quality} />
               <div className="movie-actions">
                 {(item.sources || [item.source]).map((source, index) =>
                   !hasSourcePage(source) ? (
@@ -445,6 +481,7 @@ export default function MovieDetail({
             {pendingCandidates.map((item) => (
               <li key={item.uri + ' ' + item.source}>
                 <strong dir="auto">{item.title || versionName(item.uri)}</strong>
+                <ReleaseQuality value={item.quality} />
                 <p className="field-help">{item.reason}</p>
                 <div className="movie-actions">
                   {hasSourcePage(item.source) ? (

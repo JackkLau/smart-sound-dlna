@@ -1,11 +1,11 @@
 //! On-demand catalog discovery. A lease spans the HTTP request, never a SQLite transaction.
 use crate::{
-    magnet::parse_magnet,
-    movie_discovery::{self, torznab, Candidate},
-    movie_library::{sqlite::Connection, Store},
+    magnet::{merge_magnet_sources, parse_magnet},
+    movie_discovery::{self, torznab, Candidate, Quality},
+    movie_library::{sqlite::Connection, Link, Store},
 };
 use serde::Serialize;
-use std::{path::PathBuf, time::Duration};
+use std::{cmp::Reverse, collections::HashMap, path::PathBuf, time::Duration};
 use uuid::Uuid;
 
 const TABLES: &str = "
@@ -22,6 +22,12 @@ CREATE TABLE IF NOT EXISTS discovery_candidates (
     btih TEXT NOT NULL, title TEXT NOT NULL, uri TEXT NOT NULL, source TEXT NOT NULL, reason TEXT NOT NULL,
     dismissed INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(movie_id,btih)
+);
+CREATE TABLE IF NOT EXISTS discovery_quality (
+    movie_id TEXT NOT NULL, btih TEXT NOT NULL, resolution INTEGER, size_bytes INTEGER,
+    seeders INTEGER, seeders_checked_at INTEGER,
+    PRIMARY KEY(movie_id,btih),
+    FOREIGN KEY(movie_id,btih) REFERENCES discovery_candidates(movie_id,btih)
 );
 CREATE TABLE IF NOT EXISTS discovery_licenses (
     movie_id TEXT NOT NULL, btih TEXT NOT NULL, source TEXT NOT NULL, license_url TEXT NOT NULL,
@@ -40,6 +46,14 @@ CREATE VIEW IF NOT EXISTS visible_discovery_candidates AS
         SELECT 1 FROM removed_movie_resources r WHERE r.movie_id=c.movie_id AND r.btih=c.btih
     );";
 
+#[derive(Serialize)]
+pub struct RankedLink {
+    #[serde(flatten)]
+    pub link: Link,
+    pub quality: Quality,
+}
+
+#[derive(Clone)]
 pub struct Queue {
     path: PathBuf,
 }
@@ -69,9 +83,11 @@ impl Queue {
         let db = Connection::open(&self.path)?;
         db.transaction(|| {
             db.batch(TABLES)?;
-            if db.execute("INSERT OR IGNORE INTO discovery_profiles VALUES(1)", &[])? > 0 {
-                // Earlier passes only checked Internet Archive. Preserve all review decisions.
-                db.batch("DELETE FROM discovery_jobs; UPDATE discovery_pace SET next_at=0, notice='' WHERE id=1")?;
+            if db.execute("INSERT OR IGNORE INTO discovery_profiles VALUES(2)", &[])? > 0 {
+                // Earlier passes did not check all sources or collect quality observations.
+                db.batch("DELETE FROM discovery_jobs; UPDATE discovery_pace SET next_at=0, notice='' WHERE id=1;
+                          UPDATE discovery_candidates SET reason=substr(reason,1,instr(reason,'；索引报告 ')-1) || '；索引未提供发行许可。'
+                          WHERE reason LIKE '%；索引报告 % 个做种节点；索引未提供发行许可。'")?;
             }
             Ok(())
         })?;
@@ -117,10 +133,45 @@ impl Queue {
         })
     }
 
+    fn observations(db: &Connection, id: &str) -> Result<HashMap<String, Quality>, String> {
+        let mut rows = db.query(
+            "SELECT btih,coalesce(resolution,''),coalesce(size_bytes,''),coalesce(seeders,''),coalesce(seeders_checked_at,'')
+             FROM discovery_quality WHERE movie_id=?1", &[id])?;
+        let mut observations = HashMap::new();
+        while rows.next()? {
+            observations.insert(
+                rows.text(0)?,
+                Quality {
+                    resolution: rows.text(1)?.parse().ok(),
+                    size_bytes: rows.text(2)?.parse().ok(),
+                    seeders: rows.text(3)?.parse().ok(),
+                    seeders_checked_at: rows.text(4)?.parse().ok(),
+                },
+            );
+        }
+        Ok(observations)
+    }
+
+    pub fn rank_links(&self, id: &str, links: Vec<Link>) -> Result<Vec<RankedLink>, String> {
+        let mut observations = Self::observations(&self.open()?, id)?;
+        let mut result = Vec::with_capacity(links.len());
+        for link in links {
+            let (hash, _, _) = parse_magnet(&link.uri)?;
+            result.push(RankedLink {
+                link,
+                quality: observations.remove(&hash).unwrap_or_default(),
+            });
+        }
+        let now = Quality::now();
+        result.sort_by_key(|item| Reverse(item.quality.rank(now)));
+        Ok(result)
+    }
+
     pub fn candidates(&self, id: &str) -> Result<Vec<Candidate>, String> {
         let db = self.open()?;
+        let mut observations = Self::observations(&db, id)?;
         let mut rows = db.query(
-            "SELECT c.title,c.uri,c.source,c.reason,coalesce(l.license_url,'')
+            "SELECT c.title,c.uri,c.source,c.reason,coalesce(l.license_url,''),c.btih
              FROM visible_discovery_candidates c LEFT JOIN discovery_licenses l
                ON l.movie_id=c.movie_id AND l.btih=c.btih AND l.source=c.source
              WHERE c.movie_id=?1 ORDER BY c.title,c.btih",
@@ -134,8 +185,11 @@ impl Queue {
                 source: rows.text(2)?,
                 reason: rows.text(3)?,
                 license_url: rows.text(4)?,
+                quality: observations.remove(&rows.text(5)?).unwrap_or_default(),
             });
         }
+        let now = Quality::now();
+        results.sort_by_key(|c| Reverse(c.quality.rank(now)));
         Ok(results)
     }
 
@@ -187,8 +241,24 @@ impl Queue {
     }
 
     fn record_candidates(db: &Connection, id: &str, found: &[Candidate]) -> Result<(), String> {
+        let mut current = HashMap::<String, Quality>::new();
         for candidate in found {
-            let (btih, _, uri) = parse_magnet(&candidate.uri)?;
+            let (btih, _, mut uri) = parse_magnet(&candidate.uri)?;
+            let mut previous = db.query(
+                "SELECT uri FROM discovery_candidates WHERE movie_id=?1 AND btih=?2
+                        UNION ALL SELECT uri FROM resources WHERE btih=?2",
+                &[id, &btih],
+            )?;
+            while previous.next()? {
+                uri = merge_magnet_sources(&previous.text(0)?, &uri)?;
+            }
+            drop(previous);
+            if candidate.quality != Quality::default() {
+                current
+                    .entry(btih.clone())
+                    .or_default()
+                    .combine_observations(&candidate.quality);
+            }
             // Also retains an earlier manual dismissal when a source rediscovers the same hash.
             db.execute(
                 "INSERT OR IGNORE INTO discovery_candidates(movie_id,btih,title,uri,source,reason)
@@ -202,6 +272,16 @@ impl Queue {
                     &candidate.reason,
                 ],
             )?;
+            db.execute("UPDATE discovery_candidates SET title=?4,reason=?5 WHERE movie_id=?1 AND btih=?2 AND source=?3
+                        AND (title<>?4 OR reason<>?5)", &[id,&btih,&candidate.source,&candidate.title,&candidate.reason])?;
+            db.execute(
+                "UPDATE discovery_candidates SET uri=?3 WHERE movie_id=?1 AND btih=?2 AND uri<>?3",
+                &[id, &btih, &uri],
+            )?;
+            db.execute(
+                "UPDATE resources SET uri=?2 WHERE btih=?1 AND uri<>?2",
+                &[&btih, &uri],
+            )?;
             if !candidate.license_url.is_empty() {
                 db.execute(
                     "INSERT OR REPLACE INTO discovery_licenses(movie_id,btih,source,license_url)
@@ -212,6 +292,38 @@ impl Queue {
                 db.execute(
                     "DELETE FROM discovery_licenses WHERE movie_id=?1 AND btih=?2 AND source=?3",
                     &[id, &btih, &candidate.source],
+                )?;
+            }
+        }
+        if !current.is_empty() {
+            let mut previous = Self::observations(db, id)?;
+            for (hash, sample) in current {
+                let observation = previous.entry(hash.clone()).or_default();
+                observation.apply_observation(&sample);
+                db.execute(
+                    "INSERT OR REPLACE INTO discovery_quality
+                    (movie_id,btih,resolution,size_bytes,seeders,seeders_checked_at)
+                    VALUES(?1,?2,nullif(?3,''),nullif(?4,''),nullif(?5,''),nullif(?6,''))",
+                    &[
+                        id,
+                        &hash,
+                        &observation
+                            .resolution
+                            .map(|v| v.to_string())
+                            .unwrap_or_default(),
+                        &observation
+                            .size_bytes
+                            .map(|v| v.to_string())
+                            .unwrap_or_default(),
+                        &observation
+                            .seeders
+                            .map(|v| v.to_string())
+                            .unwrap_or_default(),
+                        &observation
+                            .seeders_checked_at
+                            .map(|v| v.to_string())
+                            .unwrap_or_default(),
+                    ],
                 )?;
             }
         }
@@ -354,6 +466,7 @@ mod tests {
             source: "https://archive.org/details/test".into(),
             reason: "原名匹配".into(),
             license_url: "https://creativecommons.org/licenses/by/4.0/".into(),
+            quality: Quality::default(),
         }
     }
 
@@ -377,7 +490,7 @@ mod tests {
         queue
             .open()
             .unwrap()
-            .batch("DROP TABLE discovery_profiles")
+            .batch("DELETE FROM discovery_profiles; INSERT INTO discovery_profiles VALUES(1)")
             .unwrap();
         let reopened = Queue::new(queue.path.clone());
         assert!(!reopened.status().unwrap().done);
@@ -390,6 +503,74 @@ mod tests {
             .unwrap();
         assert!(reopened.status().unwrap().done);
         assert!(reopened.candidates(&id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn ranks_recent_seed_reports_and_refreshes_confirmed_versions_without_losing_trackers() {
+        let (_dir, queue, store) = setup();
+        let id = "99778811";
+        let now = Quality::now();
+        let mut active = fixture('a');
+        active
+            .uri
+            .push_str("&tr=https%3A%2F%2Fone.example%2Fannounce");
+        active.quality = Quality {
+            resolution: Some(1080),
+            size_bytes: Some(4_500_000_000),
+            seeders: Some(3),
+            seeders_checked_at: Some(now - 2),
+        };
+        let mut same = active.clone();
+        same.uri = format!(
+            "magnet:?xt=urn:btih:{}&tr=https%3A%2F%2Ftwo.example%2Fannounce",
+            "a".repeat(40)
+        );
+        same.quality.seeders = Some(9);
+        let mut stale = fixture('b');
+        stale.quality = Quality {
+            resolution: Some(720),
+            seeders: Some(200),
+            seeders_checked_at: Some(now - 86_500),
+            ..Default::default()
+        };
+        let mut zero = fixture('c');
+        zero.quality = Quality::new(Some(2160), None, Some(0));
+        let unknown = fixture('d');
+        let found = [
+            zero.clone(),
+            stale.clone(),
+            active.clone(),
+            same.clone(),
+            unknown.clone(),
+        ];
+        queue.remember(id, &found).unwrap();
+        let cached = queue.candidates(id).unwrap();
+        assert_eq!(
+            cached.iter().map(|c| c.quality.seeders).collect::<Vec<_>>(),
+            vec![Some(9), Some(200), None, Some(0)]
+        );
+        assert_eq!(cached[0].quality.size_bytes, Some(4_500_000_000));
+        assert!(cached[0].uri.contains("one.example") && cached[0].uri.contains("two.example"));
+        store.save_link(id, &active.uri, &active.source).unwrap();
+        same.quality.seeders = Some(0);
+        same.quality.seeders_checked_at = Some(now);
+        queue.remember(id, &[same]).unwrap();
+        assert_eq!(queue.candidates(id).unwrap().len(), 3);
+        let links = store.links(id).unwrap();
+        assert!(links[0].uri.contains("one.example") && links[0].uri.contains("two.example"));
+        let reopened = Queue::new(queue.path.clone());
+        assert_eq!(
+            reopened.rank_links(id, links).unwrap()[0].quality.seeders,
+            Some(0)
+        );
+        queue.remember(id, &[active]).unwrap();
+        assert_eq!(
+            reopened.rank_links(id, store.links(id).unwrap()).unwrap()[0]
+                .quality
+                .seeders,
+            Some(0),
+            "older results should not roll back the new observation"
+        );
     }
 
     #[test]

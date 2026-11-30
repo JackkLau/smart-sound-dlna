@@ -159,7 +159,7 @@ fn watch_page(video: &Value, names: &[&str], year: i32) -> Option<Url> {
         .then_some(url)
 }
 
-fn video_magnet(file: &Value) -> Option<String> {
+fn video_magnet(file: &Value, page: &Url) -> Option<String> {
     if file["size"].as_u64()? == 0 || file["hasVideo"] == false || file["hasAudio"] == false {
         return None;
     }
@@ -200,6 +200,29 @@ fn video_magnet(file: &Value) -> Option<String> {
             _ => {}
         }
     }
+    // Only pass publisher-advertised accelerators that belong to this file and instance.
+    if let Some(torrent) = file["torrentUrl"].as_str().and_then(|s| Url::parse(s).ok()) {
+        if page.origin() == torrent.origin()
+            && crate::magnet::trusted_torrent_source(&torrent)
+            && parsed
+                .query_pairs()
+                .any(|(k, v)| k == "xs" && v == torrent.as_str())
+        {
+            compatible
+                .query_pairs_mut()
+                .append_pair("xs", torrent.as_str());
+            if video_url.origin() == page.origin()
+                && crate::magnet::trusted_web_seed(&video_url)
+                && parsed
+                    .query_pairs()
+                    .any(|(k, v)| k == "ws" && v == video_url.as_str())
+            {
+                compatible
+                    .query_pairs_mut()
+                    .append_pair("ws", video_url.as_str());
+            }
+        }
+    }
     parse_magnet(compatible.as_str())
         .ok()
         .map(|(_, _, uri)| uri)
@@ -233,12 +256,17 @@ fn versions(video: &Value, page: &Url, names: &[&str], year: i32) -> Vec<Candida
     let mut seen = HashSet::new();
     files
         .filter_map(|file| {
-            let uri = video_magnet(file)?;
+            let uri = video_magnet(file, page)?;
             let resolution = file["resolution"]["id"].as_u64().filter(|r| *r > 0)?;
             let title = video["name"].as_str()?;
             // Prefer progressive files when both they and HLS provide the same resolution.
             seen.insert(resolution).then(|| Candidate {
                 title: format!("{title} · {resolution}p"),
+                quality: super::Quality::new(
+                    u32::try_from(resolution).ok(),
+                    file["size"].as_u64(),
+                    None,
+                ),
                 uri,
                 source: page.to_string(),
                 reason: format!(

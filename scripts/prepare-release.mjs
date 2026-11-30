@@ -40,7 +40,9 @@ export async function prepareRelease(input, output, { version, sha, runUrl }) {
   await writeFile(path.join(output, 'SHA256SUMS'), packages.map(item => `${item.sha256}  ${item.name}\n`).join(''), { flag: 'wx' });
   const notes = `小米音乐投送 ${version}
 
-- 联网找资源同时查询 Internet Archive、PeerTube、TheRARBG 和 TorLock，可添加自己的 Torznab 索引。中外文片名共同参与匹配，各来源单独显示结果及错误。
+- 电影资源搜索新增 Nyaa。候选显示可核实的分辨率、大小及做种数，近期有做种记录的版本优先展示。
+- 影视下载可使用发行方种子辅助获取元数据；支持的 PeerTube 单文件版本可通过 HTTPS 逐片校验下载，失败时回退到 P2P。
+- 片库在筛选及返回检索结果时保持滚动位置；列表到边缘时，滚轮不会继续滚动背景。
 - 安装包内含 SQLite 电影片库。首次启动即可从「影视 → 浏览电影资源库」离线查找 1990 年以来豆瓣 8.0 分及以上的电影，再按需检索、确认和下载磁力版本。
 - 在「导入音乐 → 磁力链接下载」打开窗口或切回客户端时，可从剪贴板识别有效链接。多条资源去重后供选择，点击「开始下载」才会添加任务。
 - 通用磁力下载支持进度、暂停和续传，需要本机安装 aria2c。影视页仍可用内置下载功能获取影片。

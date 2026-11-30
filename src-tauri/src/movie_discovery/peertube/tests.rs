@@ -27,6 +27,7 @@ fn uses_licensed_publisher_files_including_hls_and_preserves_btih() {
     assert_eq!(found.len(), 1);
     let release = &found[0];
     assert_eq!(parse_magnet(&release.uri).unwrap().0, HASH);
+    assert_eq!(release.quality.resolution, Some(720));
     assert!(!release.uri.contains("wss"));
     assert_eq!(release.source, page.as_str());
     assert!(is_evidence_page(&Url::parse(&release.license_url).unwrap()));
@@ -37,6 +38,38 @@ fn uses_licensed_publisher_files_including_hls_and_preserves_btih() {
     assert_eq!(versions(&doc, &page, &[NAME], 2014).len(), 1);
     doc["files"][0]["hasAudio"] = false.into();
     assert!(versions(&doc, &page, &[NAME], 2014).is_empty());
+}
+
+#[test]
+fn supplies_only_exact_same_file_and_instance_delivery_hints() {
+    let mut doc = video();
+    let page = watch_page(&doc, &[NAME], 2014).unwrap();
+    let file = &mut doc["streamingPlaylists"][0]["files"][0];
+    let torrent = "https://video.omniatv.com/lazy-static/torrents/f655ccb3-1e53-4779-8b52-dbb911d0e59d-720-hls.torrent";
+    let source = file["fileUrl"].as_str().unwrap().to_owned();
+    let mut uri = Url::parse(file["magnetUri"].as_str().unwrap()).unwrap();
+    uri.query_pairs_mut()
+        .append_pair("xs", torrent)
+        .append_pair("ws", &source);
+    file["torrentUrl"] = torrent.into();
+    file["magnetUri"] = uri.to_string().into();
+    let hints = |file: &Value| {
+        let uri = video_magnet(file, &page).unwrap();
+        Url::parse(&uri)
+            .unwrap()
+            .query_pairs()
+            .filter(|(k, _)| k == "xs" || k == "ws")
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        hints(file),
+        vec![("xs".into(), torrent.into()), ("ws".into(), source)]
+    );
+    file["fileUrl"] = "https://other.test/film.mp4".into();
+    assert_eq!(hints(file), vec![("xs".into(), torrent.into())]);
+    file["torrentUrl"] = torrent.replace("video.omniatv.com", "fedi.video").into();
+    assert!(hints(file).is_empty());
 }
 
 #[test]
