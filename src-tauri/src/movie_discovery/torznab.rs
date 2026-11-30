@@ -437,7 +437,7 @@ pub(crate) fn search(
         .map(str::to_owned)
         .collect();
     async move {
-        let mut builder = Client::builder()
+        let mut builder = super::http_client_builder()
             .redirect(Policy::none())
             .user_agent("SmartSoundDLNA movie catalog/1.0")
             .connect_timeout(Duration::from_secs(12))

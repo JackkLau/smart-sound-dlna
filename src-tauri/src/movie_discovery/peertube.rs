@@ -65,7 +65,7 @@ pub(crate) fn is_evidence_page(url: &Url) -> bool {
 }
 
 fn client_builder() -> ClientBuilder {
-    Client::builder()
+    super::http_client_builder()
         .user_agent("SmartSoundDLNA movie catalog")
         .redirect(Policy::none())
         .connect_timeout(Duration::from_secs(5))
