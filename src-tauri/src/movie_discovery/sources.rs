@@ -133,6 +133,23 @@ pub(crate) async fn search(
 mod tests {
     use super::*;
     #[test]
+    fn desktop_search_future_is_send() {
+        fn require_send<T: Send>(_: T) {}
+        let movie = Movie {
+            id: "1291546".into(),
+            title: "霸王别姬".into(),
+            original: String::new(),
+            year: 1993,
+            rating_tenths: 96,
+            observed: "2026-11-30".into(),
+            kind: "movie".into(),
+            resource_count: 0,
+            rating_evidence: None,
+        };
+        require_send(search(&movie, Ok(None)));
+    }
+
+    #[test]
     fn partial_failure_is_visible_and_cannot_turn_an_empty_batch_into_a_success() {
         let mut report = SearchReport::default();
         report.include("archive", Ok(vec![]));

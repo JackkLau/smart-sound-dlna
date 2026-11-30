@@ -183,3 +183,14 @@ async fn custom_jackett_query_retries_with_alternative_name_and_keeps_keys_out_o
         .unwrap()
         .contains("private-key"));
 }
+
+#[test]
+fn desktop_search_future_is_send_with_locally_borrowed_aliases() {
+    fn require_send<F: std::future::Future + Send + 'static>(_: F) {}
+    let future = {
+        let title = MOVIE.to_string();
+        let index = Index::public_torlock();
+        search(&index, &[title.as_str(), "蓝调之歌"], 2008)
+    };
+    require_send(future);
+}

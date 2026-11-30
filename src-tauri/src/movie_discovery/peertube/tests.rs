@@ -98,3 +98,13 @@ fn evidence_is_a_canonical_video_page_and_instance_dns_must_be_public() {
         assert!(public_address(ip.parse().unwrap()));
     }
 }
+
+#[test]
+fn search_future_can_run_in_a_desktop_background_task() {
+    fn assert_task<T: Send + 'static>(_: T) {}
+    let original = String::from(NAME);
+    assert_task(async move {
+        let names = [original.as_str()];
+        search(&names, 2014).await
+    });
+}
