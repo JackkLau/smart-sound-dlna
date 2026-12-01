@@ -1,0 +1,73 @@
+.video-page-heading {
+  margin: 0 0 20px;
+}
+
+.video-page-heading p {
+  color: var(--color-muted);
+}
+
+.video-workspace .video-columns {
+  align-items: start;
+}
+
+.video-source-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 14px 0 8px;
+}
+
+.video-source .video-file-summary {
+  margin-top: 16px;
+}
+
+.video-source .video-target-link {
+  min-height: 36px;
+  color: var(--color-primary);
+}
+
+.video-target-link .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.video-source .video-magnet {
+  margin-top: 18px;
+  border-top: 1px solid var(--color-line);
+  padding-top: 16px;
+}
+
+.video-magnet form {
+  margin-top: 10px;
+}
+
+.video-magnet .magnet-files {
+  list-style: none;
+  margin: 8px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.video-magnet .magnet-task + form {
+  border-top: 1px solid var(--color-line);
+  padding-top: 14px;
+}
+
+.video-cast-action {
+  margin-top: 16px;
+}
+
+.video-source > .field-help,
+.video-magnet > form .field-help,
+.video-target .field-help {
+  font-size: 12px;
+}
+
+@media (max-width: 520px) {
+  .video-source-actions > .button {
+    flex: 1 1 auto;
+  }
+
+  .video-source .magnet-input-row > * {
+    flex-basis: 100%;
+  }
+}

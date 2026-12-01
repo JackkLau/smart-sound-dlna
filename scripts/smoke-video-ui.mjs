@@ -17,24 +17,107 @@ async function checkMovieScroll(page, viewport) {
   const query = modal.getByRole('searchbox');
   await expect(list.getByRole('button')).toHaveCount(16);
   const expanded = await frame();
+  const firstRows = await list
+    .getByRole('button')
+    .evaluateAll((buttons) =>
+      buttons.slice(0, 2).map((button) => button.getBoundingClientRect().top),
+    );
+  if (viewport.width >= 700) expect(firstRows[0]).toBe(firstRows[1]);
+  else expect(firstRows[1]).toBeGreaterThan(firstRows[0]);
+  const management = modal.getByRole('button', { name: '片库管理' });
+  await expect(management).toHaveAttribute('aria-expanded', 'false');
+  const update = modal.getByRole('button', { name: '更新豆瓣片库' });
+  await expect(update).toBeHidden();
+  await management.click();
+  await expect(update).toBeVisible();
+  await modal.getByText('搜索来源设置', { exact: true }).click();
+  const endpoint = modal.getByRole('textbox', { name: 'Torznab 地址' });
+  const draft = 'https://example.test/torznab';
+  await endpoint.fill(draft);
+  await management.click();
+  await expect(endpoint).toBeHidden();
+  await management.click();
+  await expect(endpoint).toHaveValue(draft);
+  await management.click();
+  await page.screenshot({ path: `test-results/react/video-catalog-${viewport.width}.png` });
   await query.fill('没有这部');
   await expect(list.getByRole('button')).toHaveCount(0);
   expect(await frame()).toEqual(expanded);
   await query.fill('');
   await expect(list.getByRole('button')).toHaveCount(16);
-  await list.getByRole('button').first().click();
-  await modal.getByRole('button', { name: '联网找资源' }).click();
+  const narrow = viewport.width < 700;
+  const selected = list.getByRole('button', { name: narrow ? /影片 12/ : /影片 13/ });
+  await selected.focus();
+  await expect(selected).toBeFocused();
+  const listPosition = await list.evaluate((el) => el.scrollTop);
+  await page.keyboard.press('Enter');
+  const detail = modal.getByRole('region', { name: '影片详情' });
+  await expect(detail.getByRole('heading', { name: narrow ? /影片 12/ : /影片 13/ })).toBeFocused();
+  if (narrow) await expect(list).toBeHidden();
+  else await expect(selected).toBeInViewport();
+  const search = modal.getByRole('button', { name: '联网找资源' });
+  const candidates = modal.getByRole('region', { name: '候选版本' });
+  const detailPane = modal.locator('.movie-catalog-content');
+  const finishLookup = () =>
+    page.evaluate(() => {
+      window.finishMovieLookup();
+      delete window.finishMovieLookup;
+    });
+  await search.click();
   await page.waitForFunction(() => typeof window.finishMovieLookup === 'function');
-  const reading = await offset();
-  await page.evaluate(() => {
-    window.finishMovieLookup();
-    delete window.finishMovieLookup;
-  });
-  await expect(modal.getByRole('region', { name: '候选版本' }).getByRole('listitem')).toHaveCount(
-    24,
-  );
+  const reading = await detailPane.evaluate((el) => el.scrollTop);
+  await finishLookup();
+  await expect(candidates.getByRole('listitem')).toHaveCount(24);
   expect(await frame()).toEqual(expanded);
-  expect(await offset()).toBe(reading);
+  expect(await detailPane.evaluate((el) => el.scrollTop)).toBe(reading);
+
+  await search.click();
+  await page.waitForFunction(() => typeof window.finishMovieLookup === 'function');
+  const readingDuringRefresh = await detailPane.evaluate((el) => {
+    el.scrollTop = 250;
+    return el.scrollTop;
+  });
+  expect(readingDuringRefresh).toBeGreaterThan(0);
+  const visibleVersion = candidates.getByRole('listitem').first();
+  const readingY = await visibleVersion.evaluate((el) => el.getBoundingClientRect().top);
+  await expect(visibleVersion).toBeInViewport();
+  await finishLookup();
+  await expect(search).toBeEnabled();
+  // The scroll offset may compensate when a report changes height above the user's reading position.
+  const readingAfter = await visibleVersion.evaluate((el) => el.getBoundingClientRect().top);
+  expect(Math.abs(readingAfter - readingY)).toBeLessThan(1);
+  const quality = modal.getByRole('combobox', { name: '筛选版本画质' });
+  await quality.selectOption('2160');
+  await expect(candidates.getByRole('listitem')).toHaveCount(8);
+  const chosen = candidates.getByRole('listitem').first();
+  await expect(chosen).toContainText('2160p');
+  await page.screenshot({ path: `test-results/react/video-versions-${viewport.width}.png` });
+  const saveAndDownload = chosen.getByRole('button', { name: '收录并下载' });
+  await saveAndDownload.focus();
+  await page.keyboard.press('Enter');
+  await expect(modal.getByText('版本已收录，已取消目录选择。')).toBeVisible();
+  const saved = modal.getByRole('list', { name: '已收录版本' });
+  await expect(saved.getByRole('listitem')).toHaveCount(1);
+  await expect(candidates.getByRole('listitem')).toHaveCount(7);
+  const transfers = await page.evaluate(() =>
+    window.videoCalls
+      .filter(({ command }) => ['movie_library_save', 'movie_library_start'].includes(command))
+      .slice(-2),
+  );
+  expect(transfers.map(({ command }) => command)).toEqual([
+    'movie_library_save',
+    'movie_library_start',
+  ]);
+  expect(transfers[1].args).toEqual({ id: transfers[0].args.id, uri: transfers[0].args.uri });
+  expect(await page.evaluate(() => window.magnetTask)).toBeNull();
+  expect(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  if (narrow) {
+    const back = modal.getByRole('button', { name: '返回片库列表' });
+    await back.focus();
+    await page.keyboard.press('Enter');
+    await expect(selected).toBeFocused();
+    expect(await list.evaluate((el) => el.scrollTop)).toBe(listPosition);
+  }
 
   const wheel = async () => {
     await page.evaluate(() => {
@@ -64,7 +147,7 @@ async function checkMovieScroll(page, viewport) {
   await page.mouse.move(2, 2);
   await wheel();
   expect(await page.evaluate(() => scrollY)).toBe(background);
-  await modal.getByRole('button', { name: '关闭电影资源库' }).click();
+  await page.keyboard.press('Escape');
   await expect(opener).toBeFocused();
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).overflowY)).not.toBe(
     'hidden',
@@ -167,6 +250,8 @@ try {
       music_active: true,
       error: null,
     };
+    const savedVersions = new Map();
+    const candidates = new Map();
     window.videoCalls = [];
     window.magnetTask = null;
     window.failVideoPause = false;
@@ -184,17 +269,35 @@ try {
               year: 2010,
               rating_tenths: 85,
               observed: '2026-11-30',
-              resource_count: 0,
+              resource_count: savedVersions.get(String(i + 1))?.length || 0,
             })).filter((film) => film.title.includes(args.query || ''));
           }
-          if (
-            [
-              'movie_library_links',
-              'movie_library_candidates',
-              'movie_library_review_ids',
-            ].includes(command)
-          )
-            return [];
+          if (command === 'movie_library_links') return savedVersions.get(args.id) || [];
+          if (command === 'movie_library_candidates') return candidates.get(args.id) || [];
+          if (command === 'movie_library_review_ids')
+            return Array.from(candidates.entries())
+              .filter(([, items]) => items.length)
+              .map(([id]) => id);
+          if (command === 'movie_library_index_settings')
+            return { endpoint: '', has_api_key: false };
+          if (command === 'movie_library_save') {
+            const versions = candidates.get(args.id) || [];
+            const saved = versions.find(
+              (item) => item.uri === args.uri && item.source === args.source,
+            );
+            if (!saved) throw new Error('候选版本不存在');
+            savedVersions.set(args.id, [...(savedVersions.get(args.id) || []), saved]);
+            candidates.set(
+              args.id,
+              versions.filter((item) => item !== saved),
+            );
+            return;
+          }
+          if (command === 'movie_library_start') {
+            const existing = savedVersions.get(args.id) || [];
+            if (!existing.some((item) => item.uri === args.uri)) throw new Error('版本未收录');
+            if (!window.acceptMovieDownload) return structuredClone(window.magnetTask);
+          }
           if (command === 'movie_library_batch_status')
             return {
               processed: 0,
@@ -208,13 +311,21 @@ try {
             await new Promise((resolve) => {
               window.finishMovieLookup = resolve;
             });
+            const releases = Array.from({ length: 24 }, (_, i) => ({
+              title: '已核对的电影版本 ' + i,
+              uri: 'magnet:?xt=urn:btih:' + String(i + 1).padStart(40, '0'),
+              reason: '匹配',
+              source: '本地索引',
+              quality: {
+                resolution: [2160, 1080, 720][i % 3],
+                size_bytes: 2 ** 30,
+                seeders: i + 1,
+                seeders_checked_at: Math.floor(Date.now() / 1000),
+              },
+            }));
+            candidates.set(args.id, releases);
             return {
-              candidates: Array.from({ length: 24 }, (_, i) => ({
-                title: '已核对的电影版本 ' + i,
-                uri: 'magnet:?xt=urn:btih:' + String(i + 1).padStart(40, '0'),
-                reason: '匹配',
-                source: '本地索引',
-              })),
+              candidates: releases,
               sources: [{ name: '已有索引', status: 'found', count: 24, message: '' }],
             };
           }
@@ -228,9 +339,14 @@ try {
           if (command === 'get_state') return structuredClone(music);
           if (command === 'get_video_state') return structuredClone(video);
           if (command === 'video_magnet_status') return structuredClone(window.magnetTask);
-          if (command === 'video_magnet_start') {
+          if (command === 'video_magnet_cancel') {
+            if (args.id !== window.magnetTask?.id) throw new Error('下载任务不存在');
+            window.magnetTask.status = 'cancelled';
+            return structuredClone(window.magnetTask);
+          }
+          if (command === 'video_magnet_start' || command === 'movie_library_start') {
             window.magnetTask = {
-              id: 'demo-download',
+              id: command === 'movie_library_start' ? 'catalog-download' : 'demo-download',
               status: 'downloading',
               name: '影视示例',
               progressBytes: 1024,
@@ -241,7 +357,7 @@ try {
             };
             return structuredClone(window.magnetTask);
           }
-          if (command === 'pick_video_file') {
+          if (command === 'pick_video_file' || command === 'video_magnet_open') {
             video.entry = {
               id: 'film',
               title: '群山与海洋 4K HDR10 原文件演示.mkv',
@@ -418,14 +534,50 @@ try {
   const navigation = page.getByRole('navigation', { name: '媒体类型' });
   await navigation.getByRole('button', { name: '影视', exact: true }).click();
   await expect(page.locator('#video-title')).toBeVisible();
+  const download = page.getByRole('region', { name: '磁力下载' });
+  const magnet = download.getByRole('textbox', { name: '影片磁力链接' });
+  const draft = 'magnet:?xt=urn:btih:0123456789012345678901234567890123456789';
+  await page.screenshot({ path: 'test-results/react/video-overview-1180.png' });
+  await magnet.fill(draft);
+  await page.setViewportSize({ width: 390, height: 640 });
+  await page.screenshot({ path: 'test-results/react/video-overview-390.png' });
   await checkMovieScroll(page, { width: 390, height: 640 });
   await checkMovieScroll(page, { width: 1180, height: 850 });
-  const download = page.getByRole('region', { name: '磁力下载' });
-  await download
-    .getByRole('textbox', { name: '影片磁力链接' })
-    .fill('magnet:?xt=urn:btih:0123456789012345678901234567890123456789');
+  await page.getByRole('button', { name: '浏览电影资源库' }).click();
+  const library = page.getByRole('dialog', { name: '电影资源库' });
+  await library
+    .getByRole('list', { name: '影片列表' })
+    .getByRole('button', { name: /影片 13/ })
+    .click();
+  await expect(library.getByRole('list', { name: '已收录版本' }).getByRole('listitem')).toHaveCount(
+    1,
+  );
+  await page.evaluate(() => {
+    window.acceptMovieDownload = true;
+  });
+  await library
+    .getByRole('region', { name: '候选版本' })
+    .getByRole('button', { name: '收录并下载' })
+    .first()
+    .click();
+  await expect(library).toBeHidden();
+  await expect(download.getByRole('heading', { name: '磁力下载' })).toBeFocused();
+  await expect(download.getByRole('progressbar')).toHaveAttribute('value', '1024');
+  await download.getByRole('button', { name: '取消下载' }).click();
+  await expect(download.getByText('下载已取消')).toBeVisible();
+  await navigation.getByRole('button', { name: '音乐', exact: true }).click();
+  await navigation.getByRole('button', { name: '影视', exact: true }).click();
+  await expect(magnet).toHaveValue(draft);
   await download.getByRole('button', { name: '选择目录并下载' }).click();
   await expect(download.getByRole('progressbar')).toHaveAttribute('value', '1024');
+  await navigation.getByRole('button', { name: '音乐', exact: true }).click();
+  await navigation.getByRole('button', { name: '影视', exact: true }).click();
+  await expect(download.getByRole('progressbar')).toHaveAttribute('value', '1024');
+  expect(
+    await page.evaluate(
+      () => window.videoCalls.filter(({ command }) => command === 'video_magnet_start').length,
+    ),
+  ).toBe(1);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.evaluate(() => {
     window.magnetTask.status = 'complete';
@@ -438,11 +590,20 @@ try {
     await page.evaluate(() => document.body.scrollWidth <= document.documentElement.clientWidth),
   ).toBe(true);
   await download.screenshot({ path: 'test-results/react/video-magnet-narrow.png' });
+  await downloadedFile.click();
+  await expect(page.getByRole('heading', { name: '影片文件', exact: true })).toBeFocused();
+  expect(
+    await page.evaluate(
+      () => window.videoCalls.findLast(({ command }) => command === 'video_magnet_open').args,
+    ),
+  ).toEqual({ id: 'demo-download', index: 7 });
+  await page.getByRole('button', { name: '选择投送电视' }).click();
+  await expect(page.getByRole('combobox', { name: '候选电视' })).toBeFocused();
   await page.evaluate(() => {
     window.magnetTask = null;
   });
   await page.setViewportSize({ width: 1180, height: 850 });
-  await page.getByRole('button', { name: '选择影片', exact: true }).click();
+  await page.getByRole('button', { name: '选择其他影片', exact: true }).click();
   const recent = page.getByRole('region', { name: '最近影片', exact: true });
   await expect(recent.getByRole('listitem')).toHaveCount(5);
   await recent.getByRole('button', { name: '显示更多影片', exact: true }).click();
@@ -600,7 +761,7 @@ try {
   ).toBe(1);
   expect(errors).toEqual([]);
   console.log(
-    'Video browser flow passed: stable movie-library scrolling, recent history/selection/removal, preparation isolation, explicit handoff, diagnostics/export cancellation, explicit recheck without replay, failure, recovery, select popup and narrow layout.',
+    'Video browser flow passed: responsive library navigation, keyboard and scroll restoration, version filtering, save/download cancellation, source drafts, download continuity and file-to-TV handoff, recent history, casting, diagnosis and recovery.',
   );
 } finally {
   await browser.close();

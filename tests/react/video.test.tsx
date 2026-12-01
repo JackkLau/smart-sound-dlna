@@ -312,9 +312,19 @@ describe('video casting keeps music boundaries intact', () => {
     await app.open();
     fireEvent.click(screen.getByRole('button', { name: '选择影片' }));
     await settle();
+    expect(screen.getByRole('heading', { name: '影片文件' })).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: '选择投送电视' }));
+    expect(screen.getByRole('combobox', { name: '候选电视' })).toHaveFocus();
     await chooseTelevision();
-    fireEvent.click(screen.getByRole('button', { name: '检查并准备' }));
+    const prepare = screen.getByRole('button', { name: '检查并准备' });
+    prepare.focus();
+    fireEvent.click(prepare);
     await settle();
+    const play = screen.getByRole('button', { name: '切换并播放影片' });
+    expect(play).toHaveFocus();
+    expect(screen.queryByRole('button', { name: '检查并准备' })).toBeNull();
+    fireEvent.click(play, { detail: 2 });
+    expect(screen.queryByRole('dialog', { name: '切换到影片' })).toBeNull();
     expect(app.calls('prepare_video_play')[0][1]).toEqual({ mediaId: 'film', deviceId: 'tv' });
     expect(screen.getByText('原文件直传', { exact: true })).toBeVisible();
     for (const command of ['select_device', 'control', 'start_video_play', 'play_track'])
@@ -743,6 +753,9 @@ describe('影视磁力下载', () => {
     const app = setup({
       operation: (command) => {
         if (command === 'video_magnet_status') return current;
+        if (command === 'movie_library_batch_status')
+          return { total: 0, processed: 0, pending_review: 0, failed: 0, done: true, message: '' };
+        if (command === 'movie_library_review_ids' || command === 'movie_library_list') return [];
         if (command === 'video_magnet_start') {
           if (attempts++ === 0) return null;
           current = download('fetchingMetadata');
@@ -761,6 +774,11 @@ describe('影视磁力下载', () => {
     expect(field).toHaveAttribute('aria-invalid', 'true');
     expect(app.calls('video_magnet_start')).toHaveLength(0);
     fireEvent.change(field, { target: { value: '  ' + magnet + '  ' } });
+    fireEvent.click(screen.getByRole('button', { name: '浏览电影资源库' }));
+    expect(screen.getByRole('dialog', { name: '电影资源库' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '关闭电影资源库' }));
+    expect(screen.getByRole('textbox', { name: '影片磁力链接' })).toHaveValue('  ' + magnet + '  ');
+    expect(app.calls('video_magnet_start')).toHaveLength(0);
     fireEvent.click(start);
     await settle();
     expect(field).toHaveValue('  ' + magnet + '  ');
@@ -775,8 +793,12 @@ describe('影视磁力下载', () => {
       '1024',
     );
     expect(screen.getByText(/512 B\/s/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '音乐' }));
     current = download('complete');
     await app.tick();
+    await app.open();
+    expect(app.calls('video_magnet_cancel')).toHaveLength(0);
+    expect(app.calls('video_magnet_start')).toHaveLength(2);
     fireEvent.click(screen.getByRole('button', { name: '载入影片 正片.mkv' }));
     await settle();
     expect(app.calls('video_magnet_open')[0][1]).toEqual({ id: 'job-7', index: 4 });

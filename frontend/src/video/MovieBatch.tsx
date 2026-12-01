@@ -14,10 +14,12 @@ type Progress = {
 export default function MovieBatch({
   invoke,
   revision,
+  onRunningChange,
   onRefresh,
 }: {
   invoke: Invoke;
   revision: number;
+  onRunningChange: (running: boolean) => void;
   onRefresh: () => void;
 }) {
   const [state, setState] = useState<Progress | null>(null);
@@ -58,6 +60,7 @@ export default function MovieBatch({
     control.paused = false;
     control.epoch++;
     setRunning(true);
+    onRunningChange(true);
     setPausing(false);
     setError('');
     let processed = state?.processed;
@@ -75,6 +78,7 @@ export default function MovieBatch({
       control.working = false;
       if (control.mounted) {
         setRunning(false);
+        onRunningChange(false);
         setPausing(false);
         onRefresh();
       }

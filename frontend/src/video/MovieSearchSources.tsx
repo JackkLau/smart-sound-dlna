@@ -21,13 +21,10 @@ export default function MovieSearchSources({
   const [status, setStatus] = useState('');
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || saved) return;
     let active = true;
-    setSaved(null);
     setError('');
     setStatus('');
-    setKey('');
-    setClearKey(false);
     invoke('movie_library_index_settings')
       .then((value) => {
         if (!active) return;
@@ -41,7 +38,7 @@ export default function MovieSearchSources({
     return () => {
       active = false;
     };
-  }, [invoke, open]);
+  }, [invoke, open, saved]);
 
   const keepKey = saved?.has_api_key && endpoint.trim() === saved.endpoint;
   async function save(nextEndpoint: string) {

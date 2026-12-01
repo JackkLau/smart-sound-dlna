@@ -8,6 +8,7 @@ import type { Invoke, SubtitleSelection, VideoDevice, VideoInfo, VideoSession } 
 import { videoMessage, type VideoController } from './useVideo';
 import VideoDiagnostics from './VideoDiagnostics';
 import RecentVideos from './RecentVideos';
+import './video-workspace.css';
 
 const phaseLabels: Record<string, string> = {
   prepared: '已准备',
@@ -136,7 +137,7 @@ export default function VideoPanel({
   const [candidate, setCandidate] = useState('');
   const [confirm, setConfirm] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
-  const candidateRef = useRef<HTMLButtonElement | null>(null);
+  const castAction = useRef<HTMLButtonElement>(null);
   const sourceHeading = useRef<HTMLHeadingElement>(null);
   const unavailable = busy || pending || !state.enabled;
   const probing = state.probe?.status === 'running' || state.probe?.status === 'probing';
@@ -152,9 +153,13 @@ export default function VideoPanel({
     state.plan?.subtitle?.mode === choice?.mode;
   const targetExists = devices.some((device) => device.id === candidate);
   const plan =
-    state.plan?.media_id === entry?.id && state.plan?.device_id === candidate && sameSubtitle
+    targetExists &&
+    state.plan?.media_id === entry?.id &&
+    state.plan?.device_id === candidate &&
+    sameSubtitle
       ? state.plan
       : null;
+  const playable = plan && plan.mode !== 'blocked';
   const active =
     state.session && !['stopped', 'ended', 'failed', 'detached'].includes(state.session.phase);
   const replacing = state.music_active || Boolean(active) || state.owner_kind === 'unknown';
@@ -176,23 +181,12 @@ export default function VideoPanel({
   };
   return (
     <main className="video-workspace" aria-labelledby="video-title">
-      <div className="library-heading">
-        <div>
-          <span className="eyebrow">本地影片</span>
-          <h1 id="video-title" tabIndex={-1}>
-            影视投送
-          </h1>
-          <p>选择电脑上的影片，在电视上播放。选片和检查信息不会停止音乐。</p>
-        </div>
-        <button
-          type="button"
-          className="button outline"
-          disabled={!state.enabled}
-          onClick={() => setLibraryOpen(true)}
-        >
-          浏览电影资源库
-        </button>
-      </div>
+      <header className="video-page-heading">
+        <h1 id="video-title" tabIndex={-1}>
+          影视投送
+        </h1>
+        <p>从片库找片、下载磁力链接，或将本地影片投送到电视。</p>
+      </header>
       {connectionError && (
         <div className="notice warning video-notice" role="status">
           <Icon name="info" />
@@ -220,16 +214,27 @@ export default function VideoPanel({
       )}
       <div className="video-columns">
         <section className="video-source" aria-labelledby="video-source-title">
-          <div className="video-section-heading">
-            <h2 id="video-source-title" ref={sourceHeading} tabIndex={-1}>
-              影片文件
-            </h2>
+          <h2 id="video-source-title" ref={sourceHeading} tabIndex={-1}>
+            影片文件
+          </h2>
+          <div className="video-source-actions">
+            <button
+              type="button"
+              className="button primary"
+              disabled={!state.enabled}
+              onClick={() => setLibraryOpen(true)}
+            >
+              <Icon name="search" />
+              浏览电影资源库
+            </button>
             <button
               type="button"
               className="button outline"
               disabled={unavailable || probing}
               aria-busy={pending}
-              onClick={() => void run('pick_video_file')}
+              onClick={async () => {
+                if (await run('pick_video_file')) sourceHeading.current?.focus();
+              }}
             >
               <Icon name="folder" />
               <span>{entry ? '选择其他影片' : '选择影片'}</span>
@@ -249,14 +254,31 @@ export default function VideoPanel({
             </div>
           )}
           {entry ? (
-            <FileSummary entry={entry} />
+            <>
+              <FileSummary entry={entry} />
+              <button
+                type="button"
+                className="text-button video-target-link"
+                disabled={unavailable || probing || processing}
+                onClick={() => document.getElementById('video-device')?.focus()}
+              >
+                选择投送电视 <Icon name="arrow" />
+              </button>
+            </>
           ) : (
-            <div className="video-empty">
-              <Icon name="folder" />
-              <h3>从一个影片文件开始</h3>
-              <p>支持选择 MKV、MP4、M2TS 单文件。实际播放能力需要在电视上验证。</p>
-            </div>
+            <p className="field-help">本地支持 MKV、MP4 和 M2TS 影片。</p>
           )}
+          <MagnetDownload
+            libraryOpen={libraryOpen && visible}
+            closeLibrary={() => setLibraryOpen(false)}
+            invoke={invoke}
+            visible={visible}
+            ready={state.enabled && !connectionError}
+            canOpen={!unavailable && !probing && !processing}
+            openFile={async (id, index) => {
+              if (await run('video_magnet_open', { id, index })) sourceHeading.current?.focus();
+            }}
+          />
         </section>
         <section className="video-target" aria-labelledby="video-target-title">
           <h2 id="video-target-title">播放到电视</h2>
@@ -266,6 +288,7 @@ export default function VideoPanel({
           <Select
             id="video-device"
             aria-label="候选电视"
+            aria-describedby="video-device-help"
             value={candidate}
             disabled={unavailable}
             onChange={(event: { target: { value: string } }) => {
@@ -281,7 +304,7 @@ export default function VideoPanel({
             ))}
           </Select>
           <p className="field-help" id="video-device-help">
-            这里只选择候选设备，点击播放后才会切换当前内容。请确认选中的是电视。
+            点击播放后才会切换电视上的内容。
           </p>
           <div className="video-device-actions">
             <button
@@ -336,24 +359,6 @@ export default function VideoPanel({
               </button>
             </div>
           )}
-          <button
-            ref={candidateRef}
-            type="button"
-            className="button outline video-prepare"
-            disabled={unavailable || probing || processing || !entry || !targetExists}
-            onClick={() =>
-              void run('prepare_video_play', {
-                mediaId: entry?.id,
-                deviceId: candidate,
-                ...(choice ? { subtitle: choice } : {}),
-              })
-            }
-          >
-            检查并准备
-          </button>
-          <p className="field-help">
-            {choice ? '准备完成后即可播放。' : '仅检查文件与设备，不会发送播放指令。'}
-          </p>
           {plan && (
             <div className="video-plan" role="status">
               <h3>
@@ -364,31 +369,66 @@ export default function VideoPanel({
                     : '原文件直传'}
               </h3>
               <p>{plan.reason}</p>
-              {plan.mode !== 'blocked' && (
-                <>
-                  <p className="field-help">
-                    {plan.subtitle
-                      ? '已选择字幕轨道 ' + plan.subtitle.index + '，可在电视上确认效果。'
-                      : '视频和音频保持原文件内容，电视的实际画面、声音和字幕仍需确认。'}
-                  </p>
-                  <button
-                    type="button"
-                    className="button primary"
-                    disabled={unavailable}
-                    onClick={() => (replacing ? setConfirm(true) : void start(false))}
-                  >
-                    {replacing
-                      ? '切换并播放影片'
-                      : plan.subtitle
-                        ? '播放字幕版本'
-                        : plan.mode === 'trial'
-                          ? '试播原文件'
-                          : '播放影片'}
-                  </button>
-                </>
+              {plan.subtitle && (
+                <p className="field-help">
+                  已选择字幕轨道 {plan.subtitle.index}，可在电视上确认效果。
+                </p>
               )}
             </div>
           )}
+          <div className="video-cast-action">
+            <button
+              ref={castAction}
+              type="button"
+              className="button primary video-prepare"
+              disabled={unavailable || probing || processing || !entry || !targetExists}
+              aria-describedby={playable ? undefined : 'video-prepare-hint'}
+              onKeyDown={(event) => {
+                if (event.repeat && (event.key === 'Enter' || event.key === ' '))
+                  event.preventDefault();
+              }}
+              onClick={async (event) => {
+                if (playable) {
+                  if (event.detail > 1) return;
+                  if (replacing) setConfirm(true);
+                  else await start(false);
+                  return;
+                }
+                if (!entry) return;
+                const result = await run('prepare_video_play', {
+                  mediaId: entry.id,
+                  deviceId: candidate,
+                  ...(choice ? { subtitle: choice } : {}),
+                });
+                if (result?.plan) {
+                  requestAnimationFrame(() => {
+                    if (document.activeElement === document.body) castAction.current?.focus();
+                  });
+                }
+              }}
+            >
+              {playable
+                ? replacing
+                  ? '切换并播放影片'
+                  : plan.subtitle
+                    ? '播放字幕版本'
+                    : plan.mode === 'trial'
+                      ? '试播原文件'
+                      : '播放影片'
+                : '检查并准备'}
+            </button>
+            {!playable && (
+              <p className="field-help" id="video-prepare-hint">
+                {processing
+                  ? '字幕版本准备完成后即可播放。'
+                  : !entry
+                    ? '先选择影片，再检查与电视的兼容性。'
+                    : !targetExists
+                      ? '选择上方的电视后即可准备。'
+                      : '先检查影片与电视，准备完成后可播放。'}
+              </p>
+            )}
+          </div>
         </section>
       </div>
       {state.session && (
@@ -423,17 +463,6 @@ export default function VideoPanel({
           />
         </section>
       )}
-      <MagnetDownload
-        libraryOpen={libraryOpen && visible}
-        closeLibrary={() => setLibraryOpen(false)}
-        invoke={invoke}
-        visible={visible}
-        ready={state.enabled && !connectionError}
-        canOpen={!unavailable && !probing && !processing}
-        openFile={async (id, index) => {
-          if (await run('video_magnet_open', { id, index })) sourceHeading.current?.focus();
-        }}
-      />
       <RecentVideos
         video={video}
         unavailable={unavailable}
