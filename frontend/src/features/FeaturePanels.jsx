@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import useFeatureController from './useFeatureController.js';
 import BilibiliPanel from './BilibiliPanel.jsx';
@@ -17,6 +17,7 @@ export default function FeaturePanels({
   onVoiceBadge,
   queueTarget,
 }) {
+  const magnetQueueHeading = useRef(null);
   const controller = useFeatureController({
     invoke,
     connected,
@@ -32,12 +33,24 @@ export default function FeaturePanels({
       <BilibiliPanel open={panel === 'bilibili'} onClose={onClose} controller={controller} />
       <VoicePanel open={panel === 'voice'} onClose={onClose} controller={controller} />
       <MobilePanel open={panel === 'mobile'} onClose={onClose} controller={controller} />
-      <MagnetPanel open={panel === 'magnet'} onClose={onClose} controller={controller} />
+      <MagnetPanel
+        open={panel === 'magnet'}
+        onClose={onClose}
+        controller={controller}
+        onViewQueue={
+          queueTarget
+            ? () => {
+                onClose();
+                requestAnimationFrame(() => magnetQueueHeading.current?.focus());
+              }
+            : undefined
+        }
+      />
       {queueTarget &&
         createPortal(
           <>
             <DownloadQueue controller={controller} />
-            <MagnetQueue controller={controller} />
+            <MagnetQueue controller={controller} headingRef={magnetQueueHeading} />
           </>,
           queueTarget,
         )}

@@ -63,6 +63,7 @@ export default function MagnetDownload({
   const [readError, setReadError] = useState('');
   const [pending, setPending] = useState<'start' | 'cancel' | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   const control = useRef({ mounted: true, changing: false, generation: 0, reading: false });
 
   const read = useCallback(async () => {
@@ -125,7 +126,17 @@ export default function MagnetDownload({
       // Dismissing the native folder picker returns the previous task.
       setTask(next);
       setReadError('');
-      return next !== null && next.id !== task?.id;
+      const started = action === 'start' && next !== null && next.id !== task?.id;
+      if (started) {
+        requestAnimationFrame(() => {
+          if (!heading.current?.closest('[hidden]')) heading.current?.focus();
+        });
+      } else if (action === 'start' && !resource) {
+        requestAnimationFrame(() => {
+          if (document.activeElement === document.body) input.current?.focus();
+        });
+      }
+      return started;
     } catch (failure) {
       if (resource) throw failure;
       if (current.mounted) setActionError(videoMessage(failure));
@@ -154,65 +165,17 @@ export default function MagnetDownload({
   };
 
   return (
-    <section className="video-evidence video-magnet" aria-labelledby="video-magnet-heading">
-      <h2 id="video-magnet-heading" tabIndex={-1}>
+    <section className="video-magnet" aria-labelledby="video-magnet-heading">
+      <h3 id="video-magnet-heading" ref={heading} tabIndex={-1}>
         磁力下载
-      </h2>
+      </h3>
       {libraryOpen && (
         <MovieLibrary
           invoke={invoke}
-          start={async (id, uri) => {
-            const started = await change('start', { id, uri });
-            if (started)
-              requestAnimationFrame(() => {
-                document.getElementById('video-magnet-heading')?.focus();
-              });
-            return started;
-          }}
+          start={(id, uri) => change('start', { id, uri })}
           canStart={!busy && !active}
           onClose={closeLibrary}
         />
-      )}
-      {!active && (
-        <form noValidate onSubmit={submit}>
-          <label className="field-label" htmlFor="video-magnet-link">
-            影片磁力链接
-          </label>
-          <div className="magnet-input-row">
-            <ClearableInput
-              id="video-magnet-link"
-              type="text"
-              inputMode="url"
-              className="text-input"
-              placeholder="magnet:?xt=urn:btih:…"
-              autoComplete="off"
-              spellCheck={false}
-              inputRef={input}
-              value={link}
-              disabled={busy}
-              aria-invalid={Boolean(fieldError)}
-              aria-describedby={fieldError ? 'magnet-field-error' : 'magnet-help'}
-              onClear={() => updateLink('')}
-              onChange={(event: ChangeEvent<HTMLInputElement>) => updateLink(event.target.value)}
-            />
-            <button
-              type="submit"
-              className="button outline"
-              disabled={busy || !link.trim()}
-              aria-busy={pending === 'start'}
-            >
-              {pending === 'start' ? '正在选择…' : '选择目录并下载'}
-            </button>
-          </div>
-          {fieldError && (
-            <p className="field-error" role="alert" id="magnet-field-error">
-              {fieldError}
-            </p>
-          )}
-          <p className="field-help" id="magnet-help">
-            下载时请保持应用运行。完成后可选择影片投送。
-          </p>
-        </form>
       )}
       {readError && (
         <p className="field-error" role="alert">
@@ -255,7 +218,7 @@ export default function MagnetDownload({
             )}
           </div>
           {task.status === 'fetchingMetadata' && (
-            <p className="field-help">正在连接提供种子的节点，等待对方发送文件信息。</p>
+            <p className="field-help">正在获取种子文件及可下载的影片列表。</p>
           )}
           {task.status === 'downloading' && (
             <>
@@ -265,8 +228,10 @@ export default function MagnetDownload({
                 value={task.totalBytes ? task.progressBytes : undefined}
               />
               <p className="magnet-stats">
-                {bytes(task.progressBytes)} / {bytes(task.totalBytes)} ·{' '}
-                {bytes(task.speedBytesPerSec)}/s
+                {task.totalBytes > 0
+                  ? `${Math.min(100, Math.floor((task.progressBytes / task.totalBytes) * 100))}% · ${bytes(task.progressBytes)} / ${bytes(task.totalBytes)}`
+                  : `已下载 ${bytes(task.progressBytes)}`}{' '}
+                · {bytes(task.speedBytesPerSec)}/s
               </p>
             </>
           )}
@@ -297,6 +262,47 @@ export default function MagnetDownload({
             </ul>
           )}
         </div>
+      )}
+      {!active && (
+        <form noValidate onSubmit={submit}>
+          <label className="field-label" htmlFor="video-magnet-link">
+            影片磁力链接
+          </label>
+          <div className="magnet-input-row">
+            <ClearableInput
+              id="video-magnet-link"
+              type="text"
+              inputMode="url"
+              className="text-input"
+              placeholder="magnet:?xt=urn:btih:…"
+              autoComplete="off"
+              spellCheck={false}
+              inputRef={input}
+              value={link}
+              disabled={busy}
+              aria-invalid={Boolean(fieldError)}
+              aria-describedby={fieldError ? 'magnet-field-error' : 'magnet-help'}
+              onClear={() => updateLink('')}
+              onChange={(event: ChangeEvent<HTMLInputElement>) => updateLink(event.target.value)}
+            />
+            <button
+              type="submit"
+              className="button outline"
+              disabled={busy || !link.trim()}
+              aria-busy={pending === 'start'}
+            >
+              {pending === 'start' ? '正在选择…' : '选择目录并下载'}
+            </button>
+          </div>
+          {fieldError && (
+            <p className="field-error" role="alert" id="magnet-field-error">
+              {fieldError}
+            </p>
+          )}
+          <p className="field-help" id="magnet-help">
+            下载时请保持应用运行。完成后可选择影片投送。
+          </p>
+        </form>
       )}
     </section>
   );

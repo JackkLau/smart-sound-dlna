@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import MovieLibrary from '../../frontend/src/video/MovieLibrary';
 import MagnetDownload from '../../frontend/src/video/MagnetDownload';
@@ -76,6 +76,7 @@ it('refreshes local results after a bounded sync and preserves the catalogue whe
   });
   render(<MovieLibrary invoke={invoke} onClose={() => {}} start={async () => false} canStart />);
   await screen.findByRole('button', { name: /测试电影/ });
+  fireEvent.click(screen.getByRole('button', { name: '片库管理' }));
   fireEvent.click(screen.getByRole('button', { name: '更新豆瓣片库' }));
   expect(await screen.findByText(/本轮更新完成/)).toBeVisible();
   await waitFor(() =>
@@ -118,7 +119,13 @@ it('finds a pending review through the filter and pauses a batch after its curre
   expect(screen.queryByRole('button', { name: /测试电影/ })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: /待核对电影/ }));
   expect(await screen.findByText(candidate.reason)).toBeVisible();
+  const manage = screen.getByRole('button', { name: '片库管理' });
+  fireEvent.click(manage);
   fireEvent.click(screen.getByRole('button', { name: '批量查找资源' }));
+  fireEvent.click(manage);
+  expect(screen.queryByRole('button', { name: '暂停查找' })).toBeNull();
+  expect(screen.getByText('正在批量查找资源…')).toBeVisible();
+  fireEvent.click(manage);
   fireEvent.click(await screen.findByRole('button', { name: '暂停查找' }));
   done({ ...initial, processed: 1 });
   await waitFor(() =>
@@ -284,10 +291,17 @@ it('allows a completed batch to search again after an index is configured', asyn
     return [];
   });
   render(<MovieLibrary invoke={invoke} onClose={() => {}} start={async () => false} canStart />);
+  const manage = screen.getByRole('button', { name: '片库管理' });
+  expect(screen.queryByRole('button', { name: '批量查找资源' })).toBeNull();
+  fireEvent.click(manage);
   const batch = await screen.findByRole('button', { name: '批量查找资源' });
   await waitFor(() => expect(batch).toBeDisabled());
   fireEvent.click(screen.getByText('搜索来源设置'));
   fireEvent.change(await screen.findByLabelText('Torznab 地址'), { target: { value: endpoint } });
+  fireEvent.click(manage);
+  expect(screen.queryByRole('textbox', { name: 'Torznab 地址' })).toBeNull();
+  fireEvent.click(manage);
+  expect(screen.getByLabelText('Torznab 地址')).toHaveValue(endpoint);
   fireEvent.click(screen.getByRole('button', { name: '保存索引' }));
   await waitFor(() => expect(batch).toBeEnabled());
   expect(invoke).toHaveBeenCalledWith('movie_library_set_index', { endpoint, apiKey: null });
@@ -329,4 +343,124 @@ it('shows quality and dates for cached reports and distinguishes zero seeds from
   expect(await screen.findByText(/2160p · 3.0 GiB · 索引报告做种数 12/)).toBeVisible();
   expect(await screen.findByText(/1080p · 历史做种数 0/)).toBeVisible();
   expect(await screen.findByText('720p · 做种数未知')).toBeVisible();
+  const quality = screen.getByRole('combobox', { name: '筛选版本画质' });
+  fireEvent.change(quality, { target: { value: '1080' } });
+  const pending = screen.getByRole('region', { name: '候选版本' });
+  expect(screen.getByText('显示 1 / 3 个版本')).toBeVisible();
+  expect(within(pending).getAllByRole('listitem')).toHaveLength(1);
+  expect(within(pending).getByText(/1080p · 历史做种数 0/)).toBeVisible();
+  expect(screen.queryByText(/2160p · 3.0 GiB/)).toBeNull();
+  expect(screen.queryByText('720p · 做种数未知')).toBeNull();
+  fireEvent.change(quality, { target: { value: 'all' } });
+  expect(within(pending).getAllByRole('listitem')).toHaveLength(2);
+  expect(screen.getByRole('list', { name: '已收录版本' })).toHaveTextContent('2160p');
+  expect(invoke).not.toHaveBeenCalledWith('movie_library_search', expect.anything());
+});
+
+it('saves the last pending candidate once, retains it on picker cancellation and retries as a saved download', async () => {
+  const onClose = vi.fn();
+  let saved = false;
+  let allowSave!: () => void;
+  let dismissPicker!: (started: boolean) => void;
+  const start = vi
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          dismissPicker = resolve;
+        }),
+    )
+    .mockResolvedValueOnce(true);
+  const invoke = vi.fn(async (command: string) => {
+    if (command === 'movie_library_list') return [{ ...movie, resource_count: Number(saved) }];
+    if (command === 'movie_library_review_ids') return saved ? [] : [movie.id];
+    if (command === 'movie_library_links') return saved ? [candidate] : [];
+    if (command === 'movie_library_candidates') return saved ? [] : [candidate];
+    if (command === 'movie_library_save') {
+      await new Promise<void>((resolve) => {
+        allowSave = resolve;
+      });
+      saved = true;
+    }
+    return [];
+  });
+  render(<MovieLibrary invoke={invoke} onClose={onClose} start={start} canStart />);
+  await screen.findByRole('button', { name: /测试电影/ });
+  fireEvent.change(screen.getByRole('combobox', { name: '筛选资源状态' }), {
+    target: { value: 'pending' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: /测试电影/ }));
+  const combined = await screen.findByRole('button', { name: '收录并下载' });
+  fireEvent.click(combined);
+  fireEvent.click(combined);
+  expect(invoke.mock.calls.filter(([name]) => name === 'movie_library_save')).toHaveLength(1);
+  expect(start).not.toHaveBeenCalled();
+  await act(async () => allowSave());
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(start).toHaveBeenCalledWith(movie.id, uri);
+  await waitFor(() => expect(screen.queryByRole('button', { name: /测试电影/ })).toBeNull());
+  await act(async () => dismissPicker(false));
+  expect(await screen.findByText('版本已收录，已取消目录选择。')).toBeVisible();
+  expect(onClose).not.toHaveBeenCalled();
+  const versions = screen.getByRole('list', { name: '已收录版本' });
+  fireEvent.click(within(versions).getByRole('button', { name: '选择目录并下载' }));
+  await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  expect(start).toHaveBeenCalledTimes(2);
+  expect(invoke.mock.calls.filter(([name]) => name === 'movie_library_save')).toHaveLength(1);
+});
+
+it('keeps the candidate available after a failed save and opens no directory picker', async () => {
+  const start = vi.fn();
+  const invoke = vi.fn(async (command: string) => {
+    if (command === 'movie_library_list') return [movie];
+    if (command === 'movie_library_candidates') return [candidate];
+    if (command === 'movie_library_save') throw new Error('无法写入电影资源库');
+    return [];
+  });
+  render(<MovieLibrary invoke={invoke} onClose={() => {}} start={start} canStart />);
+  fireEvent.click(await screen.findByRole('button', { name: /测试电影/ }));
+  fireEvent.click(await screen.findByRole('button', { name: '收录并下载' }));
+  expect(await screen.findByText('无法写入电影资源库')).toBeVisible();
+  expect(screen.getByRole('button', { name: '收录并下载' })).toBeEnabled();
+  expect(start).not.toHaveBeenCalled();
+});
+
+it('waits for Chinese composition to finish and ignores a late reply after the search is cleared', async () => {
+  let finishQuery!: (movies: (typeof movie)[]) => void;
+  const invoke = vi.fn(async (command: string, input?: Record<string, unknown>) => {
+    if (command === 'movie_library_list')
+      return input?.query
+        ? new Promise<(typeof movie)[]>((resolve) => {
+            finishQuery = resolve;
+          })
+        : [movie];
+    return [];
+  });
+  render(<MovieLibrary invoke={invoke} onClose={() => {}} start={async () => false} canStart />);
+  await screen.findByRole('button', { name: /测试电影/ });
+  const search = screen.getByRole('searchbox', { name: '搜索本地片库' });
+  vi.useFakeTimers();
+  try {
+    fireEvent.compositionStart(search);
+    fireEvent.change(search, { target: { value: 'dian' } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(invoke).not.toHaveBeenCalledWith('movie_library_list', { query: 'dian' });
+    fireEvent.change(search, { target: { value: '电影' } });
+    fireEvent.compositionEnd(search);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(invoke).toHaveBeenCalledWith('movie_library_list', { query: '电影' });
+    fireEvent.click(screen.getByRole('button', { name: '清除搜索' }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    await act(async () => finishQuery([]));
+    expect(search).toHaveValue('');
+    expect(screen.getByRole('button', { name: /测试电影/ })).toBeVisible();
+  } finally {
+    vi.useRealTimers();
+  }
 });

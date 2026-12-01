@@ -125,6 +125,10 @@ try {
   await expect(dialog).not.toBeVisible();
   await expect(page.getByRole('button', { name: '磁力链接下载', exact: true })).toBeFocused();
   const queue = page.getByRole('region', { name: '磁力下载 · 1 个任务' });
+  await page.getByRole('button', { name: '磁力链接下载', exact: true }).click();
+  await dialog.getByRole('button', { name: '查看下载队列' }).click();
+  await expect(dialog).not.toBeVisible();
+  await expect(queue.getByRole('heading')).toBeFocused();
   await expect(queue.getByRole('progressbar')).not.toHaveAttribute('value');
   await queue.getByRole('button', { name: '暂停 测试资源.flac' }).click();
   await expect(queue.getByText(/已暂停/)).toBeVisible();

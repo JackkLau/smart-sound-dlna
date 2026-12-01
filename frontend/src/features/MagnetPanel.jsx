@@ -14,7 +14,7 @@ const phases = {
   completed: '下载完成',
 };
 
-export default function MagnetPanel({ open, onClose, controller }) {
+export default function MagnetPanel({ open, onClose, onViewQueue, controller }) {
   const { features, disabled, pending, errors, run, invoke, announce, clearError } = controller;
   const field = useRef(null);
   const clipboard = useMagnetClipboard({ open, invoke, field, clearError, disabled });
@@ -120,14 +120,26 @@ export default function MagnetPanel({ open, onClose, controller }) {
             </ul>
           )}
           <ErrorMessage id="magnet-form-error">{errors['magnet-form']}</ErrorMessage>
-          <button
-            type="submit"
-            className="button primary"
-            disabled={disabled || !magnets?.available}
-            aria-busy={pending === 'magnet-form'}
-          >
-            开始下载
-          </button>
+          <div className="dialog-actions">
+            <button
+              type="submit"
+              className="button primary"
+              disabled={disabled || !magnets?.available || !uri.trim()}
+              aria-busy={pending === 'magnet-form'}
+            >
+              开始下载
+            </button>
+            {onViewQueue && magnets?.jobs?.length > 0 && (
+              <button
+                type="button"
+                className="button outline"
+                disabled={disabled}
+                onClick={onViewQueue}
+              >
+                查看下载队列
+              </button>
+            )}
+          </div>
         </Form>
         <p className="field-help magnet-directory">保存位置：{magnets?.directory || '正在读取…'}</p>
         <p className="field-help dialog-footnote">
@@ -139,7 +151,7 @@ export default function MagnetPanel({ open, onClose, controller }) {
   );
 }
 
-export function MagnetQueue({ controller }) {
+export function MagnetQueue({ controller, headingRef }) {
   const { features, disabled, pending, errors, run, invoke, announce } = controller;
   const magnets = features.magnets;
   const [viewPage, setViewPage] = useState(1);
@@ -158,7 +170,9 @@ export function MagnetQueue({ controller }) {
   return (
     <section className="download-panel magnet-queue" aria-labelledby="magnet-queue-title">
       <div className="magnet-queue-heading">
-        <h3 id="magnet-queue-title">磁力下载 · {jobs.length} 个任务</h3>
+        <h3 id="magnet-queue-title" ref={headingRef} tabIndex={-1}>
+          磁力下载 · {jobs.length} 个任务
+        </h3>
         <button
           type="button"
           className="text-button"

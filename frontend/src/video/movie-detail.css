@@ -1,0 +1,103 @@
+.movie-detail .movie-rating-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  margin-block: 4px 12px;
+}
+.movie-detail .movie-rating-tools .field-help {
+  margin: 0;
+}
+.movie-detail .movie-discovery-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 14px;
+}
+.movie-detail .movie-discovery-tools .movie-manual {
+  margin: 0;
+  min-width: 0;
+}
+.movie-detail .movie-manual[open] {
+  flex: 1 0 100%;
+}
+.movie-detail .movie-manual summary,
+.movie-detail .movie-search-report summary {
+  cursor: pointer;
+  padding-block: 5px;
+}
+.movie-detail .movie-search-report {
+  margin-top: 8px;
+}
+.movie-detail .movie-search-report summary {
+  width: fit-content;
+  color: var(--color-muted);
+  font-size: 12px;
+}
+.movie-detail .movie-release-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-block: 16px 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-line);
+}
+.movie-detail .movie-release-tools h4 {
+  font-size: 16px;
+}
+.movie-resolution {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+.movie-resolution select {
+  max-width: 100%;
+  min-height: 32px;
+  padding: 2px 8px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font: inherit;
+}
+.movie-detail .movie-section-heading {
+  margin: 10px 0 0;
+}
+.movie-detail h5 {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 13px;
+}
+.movie-detail h5 span {
+  font-family: var(--font-numeric);
+  margin-inline-start: 3px;
+}
+.movie-detail .movie-versions > li {
+  min-width: 0;
+  padding-block: 12px;
+  overflow-wrap: anywhere;
+}
+.movie-detail .movie-versions strong {
+  display: block;
+  line-height: 1.45;
+}
+.movie-detail .movie-actions {
+  gap: 4px 8px;
+}
+.movie-detail .movie-actions .text-button {
+  min-height: 32px;
+}
+.movie-detail .movie-actions .button {
+  min-height: 36px;
+}
+.movie-detail .movie-versions .field-help {
+  font-size: 12px;
+  margin-block: 4px 0;
+}
+.movie-detail .movie-versions > li:focus-visible {
+  outline-offset: -2px;
+}

@@ -102,6 +102,7 @@ export default function useMagnetClipboard({ open, invoke, field, clearError, di
     edit('');
     lastFilled.current = value;
     setCandidates((previous) => previous.filter((item) => item.uri !== value));
+    setNotice('已加入下载队列，可继续添加链接。');
   };
   return { uri, edit, read, onPaste, choose, submitted, candidates, notice };
 }
